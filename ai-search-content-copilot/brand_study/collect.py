@@ -11,7 +11,7 @@ from typing import Callable
 from brand_study import budget as bud
 from brand_study import cache, config, serpapi_client as sc
 from brand_study.config import ConfigError
-from brand_study.queries import Query
+from brand_study.queries import Query, pair_adjacent_order, partners
 
 BACKOFF_S = (2.0, 5.0)
 NO_RESULTS_MARKERS = ("hasn't returned any results", "has not returned any results", "no results")
@@ -25,6 +25,7 @@ class PlanItem:
     aio_cached: bool
     aio_state: str | None
     action: str  # skip | search | retry_search
+    warnings: list = field(default_factory=list)  # e.g. a natural/best pair split across invocations
 
 
 @dataclass
@@ -88,6 +89,8 @@ def build_plan(queries: list[Query], run: str, *, sector: str | None = None, que
             raise ConfigError(f"unknown query ids: {unknown}")
         wanted = set(query_ids)
         selected = [q for q in selected if q.id in wanted]
+    # Pair members are collected seconds apart: each natural question right after its best partner (before --limit).
+    selected = pair_adjacent_order(selected)
     if limit is not None:
         selected = selected[:limit]
 
@@ -110,7 +113,25 @@ def build_plan(queries: list[Query], run: str, *, sector: str | None = None, que
         else:
             action = "skip"
         plan.append(PlanItem(run, q, main is not None, aio_cached, state, action))
+    _pair_warnings(plan, queries, run, root)
     return plan
+
+
+def _pair_warnings(plan: list[PlanItem], queries: list[Query], run: str, root: Path | None) -> None:
+    """Warn when a pair member is planned to SEARCH but its partner is not selected or already cached."""
+    partner_of = partners(queries)
+    in_plan = {it.query.id: it for it in plan}
+    for it in plan:
+        other = partner_of.get(it.query.id)
+        if it.action == "skip" or other is None:
+            continue
+        o = in_plan.get(other)
+        if o is not None and o.action != "skip":
+            continue
+        cached = cache.read_cached(cache.cache_path(run, other, "search", root))
+        why = f"cached {cached.get('_meta', {}).get('collected_at_utc', '?')}" if cached is not None else \
+            "not selected"
+        it.warnings.append(f"pair split: {it.query.id} planned without {other} ({why})")
 
 
 def format_plan(plan: list[PlanItem]) -> str:
@@ -119,6 +140,10 @@ def format_plan(plan: list[PlanItem]) -> str:
         label = {"skip": "skip (cached)", "search": "SEARCH",
                  "retry_search": "RETRY (re-requests cached search)"}[it.action]
         lines.append(f"{it.query.id:<10} {label:<36} {it.query.location:<40} {it.query.query}")
+    warns = [w for it in plan for w in it.warnings]
+    if warns:
+        lines.append(f"\nWARNING: {len(warns)} pair(s) split (members collected at different times):")
+        lines += [f"  {w}" for w in warns]
     return "\n".join(lines)
 
 
@@ -141,10 +166,18 @@ def newest_collected_at(run: str, root: Path | None = None) -> datetime | None:
     return newest
 
 
+def previous_in_sequence(run: str) -> str | None:
+    """The label before `run` in its RUN_SEQUENCES entry (run2 -> run1, v2_run2 -> v2_run1), else None."""
+    for seq in config.RUN_SEQUENCES:
+        if run in seq and seq.index(run) > 0:
+            return seq[seq.index(run) - 1]
+    return None
+
+
 def spacing_problem(run: str, min_hours: float, now: datetime | None = None, root: Path | None = None) -> str | None:
-    if run not in config.DEFAULT_RUNS or config.DEFAULT_RUNS.index(run) == 0:
+    prev = previous_in_sequence(run)
+    if prev is None:
         return None
-    prev = config.DEFAULT_RUNS[config.DEFAULT_RUNS.index(run) - 1]
     newest = newest_collected_at(prev, root)
     if newest is None:
         return None
@@ -194,8 +227,9 @@ def _attempt_outcome(kind: str, resp) -> tuple[str, str | None]:
 class Collector:
     def __init__(self, api_key: str, *, budget: bud.RuntimeBudget, retries: int, sleep_s: float,
                  session=None, sleep_fn: Callable[[float], None] = time.sleep, log: Callable = print,
-                 ledger_rows: list[dict] | None = None, root: Path | None = None):
+                 ledger_rows: list[dict] | None = None, root: Path | None = None, meta_extra: dict | None = None):
         self.api_key = api_key
+        self.meta_extra = dict(meta_extra or {})
         self.budget = budget
         self.retries = max(0, retries)
         self.sleep_s = sleep_s
@@ -279,6 +313,7 @@ class Collector:
             "serpapi_search_id": (body.get("search_metadata") or {}).get("id"),
             "attempts": attempts, "outcome": outcome, "error_kind": error_kind,
             "error_message_redacted": sc.redact(message, self.api_key) or None, "supersedes": supersedes,
+            **self.meta_extra,
         }
 
     def collect_item(self, item: PlanItem) -> str:
@@ -375,7 +410,10 @@ def run_collection(plan: list[PlanItem], api_key: str | None, *, dry_run: bool, 
                    force_spacing: bool = False, session=None, log: Callable = print,
                    input_fn: Callable[[str], str] = input, isatty: Callable[[], bool] = lambda: sys.stdin.isatty(),
                    sleep_fn: Callable[[float], None] = time.sleep, now: datetime | None = None,
-                   root: Path | None = None) -> Summary:
+                   root: Path | None = None, record_run: Callable[[], None] | None = None,
+                   meta_extra: dict | None = None) -> Summary:
+    """`record_run` is called once, after confirmation and the budget check, under the lock, before the first
+    request (a refused or cancelled run records nothing). `meta_extra` is merged into every cached `_meta`."""
     log(format_plan(plan))
     ledger_rows = bud.read_ledger()
     spent = bud.ledger_total(ledger_rows)
@@ -424,13 +462,15 @@ def run_collection(plan: list[PlanItem], api_key: str | None, *, dry_run: bool, 
 
     budget = bud.RuntimeBudget.from_limits(cap, spent, account.total_searches_left if account else None, max_new)
     collector = Collector(api_key, budget=budget, retries=retries, sleep_s=sleep_s, session=session,
-                          sleep_fn=sleep_fn, log=log, ledger_rows=ledger_rows, root=root)
+                          sleep_fn=sleep_fn, log=log, ledger_rows=ledger_rows, root=root, meta_extra=meta_extra)
     summary = collector.summary
     summary.account_before = account.this_month_usage if account else None
     todo = [it for it in plan if it.action != "skip"]
     i = 0
     try:
         with cache.CollectLock():
+            if record_run is not None:
+                record_run()
             for i, item in enumerate(todo):
                 if collector.collect_item(item) == "stop":
                     summary.stopped_reason = "budget exhausted"

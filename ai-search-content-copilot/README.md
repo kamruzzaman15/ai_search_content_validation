@@ -441,12 +441,13 @@ only, the local pack.
 
 | Step | Module | What it does |
 |---|---|---|
-| Queries | `data/queries_v1.csv`, `queries.py` | 50 versioned queries (25 coffee, 25 skincare), broad and Florida-local, over Miami, Tampa, Orlando, Jacksonville, St. Petersburg and Fort Lauderdale. Broad queries use `location=Florida,United States`, and local queries use the city. Ids are never reused: if a query's text changes, it gets a new id |
+| Queries | `data/queries_v1.csv`, `data/queries_v2.csv`, `queries.py` | v1: 50 versioned queries (25 coffee, 25 skincare), broad and Florida-local, over Miami, Tampa, Orlando, Jacksonville, St. Petersburg and Fort Lauderdale. v2: the same 50 rows unchanged plus 50 wording variants (see [Query wording (v2)](#query-wording-v2)), with the columns `wording_type` (`best`, `natural_question`, `price`, `specific_need`, `advice`, `other`) and `pair_id`. Broad queries use `location=Florida,United States`, and local queries use the city. Ids are never reused: if a query's text changes, it gets a new id |
+| Run manifest | `runs.py`, `outputs/brand_study/run_manifest.json` | Records which query file each run was collected with (also stamped into every cached `_meta`). `collect` refuses to continue a run with a different query set; run1/run2, collected before the manifest existed, are inferred as v1 when every cached query matches it |
 | Collection | `collect.py`, `serpapi_client.py`, `cache.py`, `budget.py` | `engine=google`, `gl=us`, `hl=en`, desktop, `no_cache=true`. When the AIO comes back only as a `page_token`, the `google_ai_overview` follow-up is made immediately, because the token expires within about a minute. Every raw response is cached under `outputs/brand_study/raw/<run>/` |
 | Extraction | `extract.py`, `domains.py`, `entities.py` | Organic domains with rank, AIO cited sources, AIO brand mentions and local-pack places. Domains are normalised (`www.`/`m.` stripped, Google redirects unwrapped, hosting-platform subdomains such as `*.square.site` kept whole) |
 | Labeling | `labeling.py`, `data/brand_rules_v1.csv`, `data/label_overrides.csv` | Transparent rules plus your overrides |
 | LLM labeling (optional) | `llm_evidence.py`, `llm_judges.py`, `llm_aggregate.py`, `llm_validation.py`, `data/llm_label_overrides.csv` (generated) | Three independent LLM judges label what the rules leave `unknown`. Only unanimous labels are used, disagreements go to you, and a blinded human sample measures the judges' accuracy and big-brand bias (see [LLM labeling](#llm-labeling-optional-after-the-last-collection-run)) |
-| Analysis | `analyze.py`, `report.py` | Tidy CSVs plus `report.md` in `outputs/brand_study/results/` |
+| Analysis | `analyze.py`, `wording.py`, `report.py` | Tidy CSVs plus `report.md` in `outputs/brand_study/results/` (or `--out-dir`), including the "Does wording matter?" section |
 
 SerpApi field names and billing facts, with sources, are recorded in `brand_study/SERPAPI_NOTES.md`.
 
@@ -479,6 +480,37 @@ An AIO mention is *confirmed* by a dictionary match, by a name rule or override,
 business for the same query (`local_pack_name`). Unconfirmed candidates are left out of the point estimate but
 are counted in the bounds.
 
+### Query wording (v2)
+
+38 of the 50 v1 queries start with "best", which may favour well-known brands. Query set v2
+(`data/queries_v2.csv`, 100 rows) tests whether **question wording** changes which businesses appear, while keeping
+the topic fixed:
+
+- **38 natural-language questions**, one per v1 "best …" query, with the same topic, sector, city and query type
+  (`pair_id` points to the v1 id). Examples: "best coffee shop in Tampa" → "where can I get good coffee in Tampa?";
+  "best moisturizer for oily skin" → "what moisturizer should I use if my skin gets oily?". No brand names, and each
+  local question names its city, so the location is the same as its partner's (broad → Florida, local → city).
+- **12 other wordings** across sectors and broad/local: price ("affordable …", "… under $20"), specific need
+  ("… for sensitive skin", "… with outdoor seating") and advice ("how to choose …"). These are not topic-matched.
+- The 50 v1 rows are unchanged (same ids) and tagged `best`, `specific_need` or `other`. `queries_v1.csv` stays as it
+  is, so run1/run2 remain reproducible. `check-queries` validates the tags: allowed types, `best` exactly when the
+  text starts with "best ", every `pair_id` points to a `best` query with the same sector, city and query type, each
+  best query has at most one natural partner, and no normalised duplicates.
+
+**Collection.** The whole v2 set is collected in two new runs, `v2_run1` and `v2_run2` (≥ 12 h apart). Within a run,
+each natural question is searched right after its best partner, so both members of a pair are collected seconds
+apart; the plan warns if a selection or a budget stop splits a pair, and the report shows the gap. run1/run2 are not
+re-collected.
+
+**Analysis.** The report's "Does wording matter?" section shows (1) visibility by `wording_type`: small/local vs big
+shares on organic results, AIO sources and AIO mentions, plus the AIO rate, and the same for best and natural
+questions split by sector and by query type; (2) a **paired comparison** inside each run: per pair, natural − best
+for the small/local share on each surface (same per-query statistic as the headline tables) and for AIO shown, then
+the mean difference with a paired-t 95% CI over pairs, sign counts and n. AIO surfaces need an AI Overview on both
+sides, so n is smaller there. With both v2 runs, a pooled row averages each pair over the runs first, so a pair counts
+once. Splits with fewer than 8 pairs show means only. A v1-only report still shows the by-wording table (best vs
+other) and says that there are no pairs.
+
 ### Setup
 
 ```bash
@@ -502,6 +534,26 @@ All commands run from `ai-search-content-copilot/`.
 9. Re-run `analyze` until the banner clears or the bounds are tight enough.
 10. `python -m brand_study scan-leaks`: checks the output folder for the API key. It prints file names and a count only.
 
+**Query wording runs (v2).** The query file is chosen per run: `--queries v1`, `v2` or a path. Without `--queries`,
+`collect` uses the file recorded for the run, else v2 for `v2_*` runs and v1 for the rest. The first search of a run
+records its query file in `outputs/brand_study/run_manifest.json`; a later `collect` of that run with another query
+set is refused (exit 3, also in a dry run, before any search), for example `collect --run run1 --queries v2`.
+
+```bash
+python -m brand_study check-queries --queries v2             # 100 queries, wording counts, 38 pairs (0 searches)
+python -m brand_study collect --run v2_run1 --dry-run        # ≤ 210 planned
+python -m brand_study collect --run v2_run1                  # query file recorded automatically
+# ≥ 12 h later (refused earlier without --force-spacing)
+python -m brand_study collect --run v2_run2
+python -m brand_study llm-label --runs run1,run2,v2_run1,v2_run2 --judge-new-only --fetch-only
+python -m brand_study llm-label --runs run1,run2,v2_run1,v2_run2 --judge-new-only --dry-run
+python -m brand_study llm-label --runs run1,run2,v2_run1,v2_run2 --judge-new-only
+python -m brand_study analyze                                         # v1 report (results/)
+python -m brand_study analyze --runs v2_run1,v2_run2 --out-dir outputs/brand_study/results_v2
+```
+
+`analyze`, `llm-label` and `llm-sample` load each run's own query file, so one command can cover v1 and v2 runs.
+
 Useful `collect` options: `--sector`, `--query-ids a,b`, `--limit N`, `--max-new N` (hard limit for this
 invocation), `--retries` (default 1), `--retry-failed-aio --query-ids ...` (re-requests cached searches whose AIO
 follow-up failed, and moves the old files to `_superseded/`).
@@ -511,14 +563,15 @@ follow-up failed, and moves the old files to `_superseded/`).
 | What | SerpApi searches |
 |---|---|
 | Account API, `--dry-run`, `analyze`, `check-queries`, `scan-leaks` | 0 |
-| Each run | 50 main searches plus at most 50 AIO follow-ups. The guard plans for this plus 10 retry headroom (≤ 110) |
-| Full study (2 runs) | ≤ 200 in the normal worst case, ≤ 220 with retry headroom, against a study-wide cap of 300 |
+| Each v1 run (run1, run2) | 50 main searches plus at most 50 AIO follow-ups. The guard plans for this plus 10 retry headroom (≤ 110) |
+| Each v2 run (v2_run1, v2_run2) | 100 main searches plus at most 100 follow-ups plus 10 headroom (≤ 210 planned; about 220 with extra retries) |
+| Full study (2 v1 + 2 v2 runs) | ≤ 220 for the v1 runs plus ≤ about 420 for the v2 runs, plus smoke tests, against a study-wide cap of 800 |
 | `--retry-failed-aio` | ≤ 2 attempts per main search and ≤ 2 per follow-up for each listed query, within the same cap |
 | Smoke test | ≤ 4 (`--max-new 4 --retries 0`) |
 | Hard guarantee | Ledger attempts never exceed `--study-cap` or the account's remaining searches |
 
 How the budget works:
-- `--study-cap` (default 300, env `BRAND_STUDY_CAP`) covers the **whole study**: every run, including smoke tests and earlier invocations. It is counted from `outputs/brand_study/ledger.jsonl`, which has one line per HTTP attempt. Every attempt counts as spent, even when SerpApi probably did not bill it.
+- `--study-cap` (default 800, env `BRAND_STUDY_CAP`) covers the **whole study**: every run, including smoke tests and earlier invocations. It is counted from `outputs/brand_study/ledger.jsonl`, which has one line per HTTP attempt. Every attempt counts as spent, even when SerpApi probably did not bill it.
 - Before collecting, the free Account API is called. A run is refused if the estimate is above the cap or above the remaining searches. During the run, each attempt is charged before it is sent, and a main search starts only if one search is left over for its possible follow-up.
 - A cached `(run, query, request)` is never re-requested. Failed main searches are not cached, so they can be retried. Failed AIO follow-ups *are* cached as failures, because their token has already expired.
 - After a run, the summary shows logical requests, attempts, retries and the Account API usage delta.
@@ -528,7 +581,12 @@ How the budget works:
 `outputs/brand_study/results/` holds `query_status.csv`, `organic_results.csv`, `aio_references.csv`,
 `aio_mentions.csv`, `local_pack.csv`, `summary_by_segment.csv` (long format, with `bound_low`, `bound_high`,
 `unresolved_share` and `provisional`), `overlap_by_query.csv`, `stability_by_query.csv` (Jaccard run1 vs run2),
-`labels_to_review.csv` and `report.md`. Everything under `outputs/brand_study/` is ignored by Git.
+`labels_to_review.csv` and `report.md`. The wording analysis adds `summary_by_wording.csv` (same long format plus
+`wording_type`), `wording_pairs.csv` (one row per run × pair: best and natural values and the difference for each
+metric, and the gap in minutes) and `wording_paired_summary.csv` (mean difference, 95% CI, sign counts and n per run,
+scope and metric). `query_status.csv` has `wording_type`, `pair_id` and `queries_file` columns. The run manifest is
+`outputs/brand_study/run_manifest.json`. `analyze --out-dir DIR` writes all of these to DIR instead of `results/`.
+Everything under `outputs/brand_study/` is ignored by Git.
 The optional LLM step adds `llm_disagreements.csv`, `llm_validation_sample.csv`, `llm_validation.md` and
 `llm_validation_overrides_snippet.csv` to `results/`, its cache under `outputs/brand_study/llm_labels/`, and the
 generated `brand_study/data/llm_label_overrides.csv` (tracked, so the labels used are reviewable).
@@ -541,6 +599,9 @@ generated `brand_study/data/llm_label_overrides.csv` (tracked, so the labels use
 - Social profiles are labeled as directories, even when they belong to a small business.
 - Mention detection is dictionary-based plus list-title candidates.
 - Optional LLM labels can share the LLMs' preference for global brands over local ones. Their accuracy and the bias test rest on a small blinded human sample (default 50 items), so the confidence intervals are wide. See [LLM labeling](#llm-labeling-optional-after-the-last-collection-run).
+- **Wording (v2):** v2 runs are collected days after the v1 runs, so v1-vs-v2 comparisons mix wording with time effects. The paired comparison inside each v2 run (both members collected seconds apart) does not have this problem.
+- Wording cells are small: at most 38 pairs per run, and fewer on the AIO surfaces. Price, specific-need and advice wordings are not topic-matched and have 4–6 queries each, so they are descriptive only. The questions were written by the study author, not sampled from real users. No multiple-comparison correction is applied.
+- `llm-label --judge-new-only` keeps votes made on older evidence for already-judged items (marked `stale_evidence`).
 
 ### LLM labeling (optional, after the last collection run)
 
@@ -582,8 +643,15 @@ separate and unchanged.
 
 **Runs.** Label once, after the last collection run. Items first seen in a later run, and items whose evidence
 changes, become pending. Until `llm-label` finishes again, the previous accepted file stays in use, and `analyze`
-and the report warn when its `runs=` header differs from the runs being analysed. `--reuse-stale-votes` aggregates
-with each item's newest vote instead (marked `stale_evidence`).
+and the report warn when the runs being analysed are not all in its `runs=` header (a v2-only report built from
+labels over all four runs does not warn). `--reuse-stale-votes` aggregates with each item's newest vote instead
+(marked `stale_evidence`).
+
+Adding runs (for example the v2 runs) gives some already-judged items a third URL, query or snippet and so a new
+evidence hash. `--judge-new-only` keeps each judge's earlier vote for those items (marked `stale_evidence`; it
+implies `--reuse-stale-votes`) and judges only items no judge has seen; the dry run prints how many earlier votes
+are kept and for how many the evidence changed. New domains are fetched once, and cached homepages are reused. The
+validation sample stays frozen (v2-only items are not in it).
 
 **Validation and the bias test, in plain words.** The sample is stratified by the judges' majority category
 (big, small, other) and whether they agreed, so it deliberately over-represents some groups. `llm-agreement` reports

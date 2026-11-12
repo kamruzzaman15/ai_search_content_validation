@@ -39,6 +39,17 @@ LIMITATIONS = [
 
 ORIGINS = ("rules", "human", "llm", "llm_confirm", "unlabeled")
 
+TIME_EFFECT_LIMITATION = (
+    "v2 runs were collected days after the v1 runs, so v1-vs-v2 differences mix wording with time effects. The "
+    "paired comparison inside each v2 run (both members of a pair collected seconds apart) does not have this "
+    "problem.")
+WORDING_LIMITATIONS = [
+    "Wording cells are small: at most 38 best/natural pairs per run, and fewer on the AIO surfaces (both members "
+    "need an AI Overview). Price, specific-need and advice wordings are not topic-matched and have a handful of "
+    "queries each, so they are descriptive only. The questions were written by the study author, not sampled "
+    "from real users.",
+]
+
 
 def label_origin(src) -> str:
     s = str(src or "")
@@ -215,7 +226,8 @@ def build_report(frames: dict, runs, *, queries_file: str = "queries_v1.csv", le
     out.append(f"- Collection window (UTC): {dates}")
     out.append(f"- Location: broad queries use `{config.STATE_LOCATION}`, and local queries use the city location. "
                f"gl={config.GL}, hl={config.HL}, device={config.DEVICE}, google_domain={config.GOOGLE_DOMAIN}")
-    out.append(f"- Query file: `{queries_file}`. Runs analysed: {', '.join(runs)}. Runs with data: "
+    files_text = f"Query files: {queries_file}" if "=" in queries_file else f"Query file: `{queries_file}`"
+    out.append(f"- {files_text}. Runs analysed: {', '.join(runs)}. Runs with data: "
                f"{', '.join(present_runs) or 'none'}")
     for run in present_runs:
         s = status[status["run"] == run]
@@ -300,6 +312,9 @@ def build_report(frames: dict, runs, *, queries_file: str = "queries_v1.csv", le
             out.append(f"- {seg[0]}: " + "; ".join(extra))
         out.append("")
 
+    wording_lines, mixed = wording_section(frames, present_runs)
+    out += wording_lines
+
     out.append("## Overlap between AI Overview sources and the organic top 10\n")
     ov = frames["overlap_by_query"]
     if ov.empty:
@@ -362,9 +377,168 @@ def build_report(frames: dict, runs, *, queries_file: str = "queries_v1.csv", le
 
     out.append("## Limitations\n")
     out += [f"- {x}" for x in LIMITATIONS]
+    pairs = frames.get("wording_pairs")
+    if pairs is not None and not pairs.empty:
+        out += [f"- {x}" for x in WORDING_LIMITATIONS]
+    if mixed:
+        out.append(f"- {TIME_EFFECT_LIMITATION}")
     out.append("\n## Method notes\n")
     out += [f"- {x}" for x in METHOD_NOTES]
     return "\n".join(out) + "\n"
+
+
+# --- Does wording matter? ------------------------------------------------------------------
+
+def _wget(sw: pd.DataFrame, wt: str, seg, surface, category, metric, col="value"):
+    return _get(sw[sw["wording_type"] == wt], seg, surface, category, metric, col)
+
+
+def _bounded(sw, wt, seg, surface, cat) -> str:
+    v = _wget(sw, wt, seg, surface, cat, "domain_share")
+    lo = _wget(sw, wt, seg, surface, cat, "domain_share", "bound_low")
+    hi = _wget(sw, wt, seg, surface, cat, "domain_share", "bound_high")
+    return "n/a" if v != v else f"{_pct(v)} ({_pct(lo)}–{_pct(hi)})"
+
+
+def _n(v) -> int:
+    return int(v) if v == v else 0
+
+
+def wording_table(sw: pd.DataFrame, rows_spec) -> pd.DataFrame:
+    """rows_spec: (label, wording_type, seg) tuples."""
+    rows = []
+    for label, wt, seg in rows_spec:
+        n = _wget(sw, wt, seg, "aio", "", "aio_rate", "n_queries")
+        if n != n:
+            continue
+        lo = _wget(sw, wt, seg, "aio", "", "aio_rate", "ci_low")
+        hi = _wget(sw, wt, seg, "aio", "", "aio_rate", "ci_high")
+        rows.append({
+            "segment": label, "wording": wt,
+            "n": _n(_wget(sw, wt, seg, "organic", "big_brand", "domain_share", "n_queries")),
+            "organic big": _bounded(sw, wt, seg, "organic", "big_brand"),
+            "organic small_local": _bounded(sw, wt, seg, "organic", "small_local"),
+            "n AIO": _n(_wget(sw, wt, seg, "aio_reference", "big_brand", "domain_share", "n_queries")),
+            "AIO sources big": _bounded(sw, wt, seg, "aio_reference", "big_brand"),
+            "AIO sources small_local": _bounded(sw, wt, seg, "aio_reference", "small_local"),
+            "AIO mentions big": _bounded(sw, wt, seg, "aio_mention", "big_brand"),
+            "AIO mentions small_local": _bounded(sw, wt, seg, "aio_mention", "small_local"),
+            "AIO rate (95% CI)": f"{_pct(_wget(sw, wt, seg, 'aio', '', 'aio_rate'))} ({_pct(lo)}–{_pct(hi)})",
+        })
+    return pd.DataFrame(rows)
+
+
+def _pp(v, signed: bool = True) -> str:
+    if v is None or v != v:
+        return "n/a"
+    return f"{100 * v:+.1f} pp" if signed else f"{100 * v:.1f}%"
+
+
+def paired_table(ps: pd.DataFrame, scope_col: bool) -> pd.DataFrame:
+    from brand_study.wording import METRIC_LABELS
+    rows = []
+    for r in ps.itertuples():
+        ci = "n/a" if r.ci_low != r.ci_low else f"[{100 * r.ci_low:+.1f}, {100 * r.ci_high:+.1f}] pp"
+        row = {"run": r.run}
+        if scope_col:
+            row["scope"] = f"{r.sector}/{r.query_type}"
+        row.update({"metric": METRIC_LABELS.get(r.metric, r.metric), "n pairs": int(r.n_pairs),
+                    "mean best": _pp(r.mean_best, False), "mean natural": _pp(r.mean_natural, False),
+                    "mean diff": _pp(r.mean_diff), "95% CI (paired t)": ci,
+                    "natural higher / best higher / tied": f"{r.n_natural_higher} / {r.n_best_higher} / {r.n_tied}",
+                    "note": r.note})
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def wording_section(frames: dict, present_runs) -> tuple[list[str], bool]:
+    """The "Does wording matter?" lines, and whether v1-only and v2 runs are analysed together."""
+    out = ["## Does wording matter?\n"]
+    sw = frames.get("summary_by_wording")
+    pairs = frames.get("wording_pairs")
+    ps = frames.get("wording_paired_summary")
+    if sw is None or pairs is None or ps is None:
+        out.append("_wording analysis not available_\n")
+        return out, False
+    status = frames["query_status"]
+    wt_col = status["wording_type"] if "wording_type" in status else pd.Series([], dtype=str)
+    nq_runs = sorted(set(status.loc[wt_col == "natural_question", "run"])) if len(wt_col) else []
+    mixed = bool(nq_runs) and any(r not in nq_runs for r in present_runs)
+    out.append(
+        "Query set v2 pairs each v1 \"best ...\" query with a natural-language question on the same topic, sector, "
+        "city and query type (for example \"best coffee shop in Tampa\" and \"where can I get good coffee in "
+        "Tampa?\"). Both members of a pair are collected in the same run, seconds apart. Only these best/natural "
+        "pairs hold the topic constant; the by-wording table below compares different topics for price, specific "
+        "need, advice and other wordings, so it is descriptive only. **Cells are small: 38 pairs per run at most, "
+        "and fewer on AIO surfaces. CIs are wide.**\n")
+    if mixed:
+        out.append(f"**Warning: runs collected with v1 and v2 query files are analysed together. "
+                   f"{TIME_EFFECT_LIMITATION}**\n")
+
+    out.append("### Visibility by wording type\n")
+    out.append("Macro-averaged share of distinct items per query (bounds in brackets), by wording type. `n` counts "
+               "queries with organic results and `n AIO` queries with an AI Overview. `untagged` = a query that is "
+               "not in queries_v2.csv.\n")
+    spec = []
+    for run in present_runs:
+        for wt in _wording_types(sw, run):
+            spec.append((f"{run} all/all", wt, (run, "all", "all")))
+    out.append(md_table(wording_table(sw, spec)) + "\n")
+    split_spec = []
+    for run in present_runs:
+        for wt in ("best", "natural_question"):
+            if wt not in _wording_types(sw, run):
+                continue
+            for sec in config.SECTORS:
+                split_spec.append((f"{run} {sec}/all", wt, (run, sec, "all")))
+            for qt in config.QUERY_TYPES:
+                split_spec.append((f"{run} all/{qt}", wt, (run, "all", qt)))
+    if split_spec:
+        out.append("By sector and by query type (best and natural_question only):\n")
+        out.append(md_table(wording_table(sw, split_spec)) + "\n")
+    others = []
+    for wt in ("price", "specific_need", "advice", "other"):
+        ns = [_n(_wget(sw, wt, (run, "all", "all"), "aio", "", "aio_rate", "n_queries")) for run in present_runs]
+        ns = [n for n in ns if n]
+        if ns:
+            others.append(f"{wt} n={max(ns)}")
+    if others:
+        out.append(f"Other wording types are shown overall only ({', '.join(others)} per run): not split.\n")
+
+    out.append("### Paired comparison (natural - best, same run)\n")
+    if pairs.empty:
+        out.append("No natural-question pairs in these runs (collected with queries_v1.csv). Collect "
+                   "`v2_run1`/`v2_run2` to compare wordings.\n")
+        return out, mixed
+    from brand_study.wording import POOLED_RUN
+    out.append("For each pair: natural-question value minus best value, on the same per-query statistic as the "
+               "headline tables (small/local share of distinct items; organic needs both searches OK, AIO surfaces "
+               "need an AI Overview on both sides) and for AIO shown (1/0). A pair missing a value drops out of that "
+               "metric only, so n differs by metric. The mean difference has a paired-t 95% CI over pairs. "
+               f"`{POOLED_RUN}` first averages each pair over the runs, so each pair counts once. Splits with fewer "
+               f"than {config.WORDING_MIN_PAIRS} pairs show means only.\n")
+    scopes = [("All queries", lambda d: (d["sector"] == "all") & (d["query_type"] == "all"), False),
+              ("By sector", lambda d: (d["sector"] != "all") & (d["query_type"] == "all"), True),
+              ("By query type", lambda d: (d["sector"] == "all") & (d["query_type"] != "all"), True),
+              ("Sector x query type", lambda d: (d["sector"] != "all") & (d["query_type"] != "all"), True)]
+    for title, sel, scope_col in scopes:
+        sub = ps[sel(ps)] if not ps.empty else ps
+        out.append(f"**{title}**\n")
+        out.append(md_table(paired_table(sub, scope_col)) + "\n")
+    for run in sorted(set(pairs["run"])):
+        g = pairs.loc[pairs["run"] == run, "gap_minutes"].dropna()
+        if len(g):
+            out.append(f"- Pair timing, {run}: median gap between pair members {g.median():.1f} min; "
+                       f"{int((g > 60).sum())} of {len(g)} pairs collected more than 60 minutes apart.")
+    out.append("")
+    return out, mixed
+
+
+def _wording_types(sw: pd.DataFrame, run: str) -> list[str]:
+    from brand_study.wording import wording_types_in
+    if sw.empty:
+        return []
+    return wording_types_in(sw.loc[sw["run"] == run, "wording_type"])
 
 
 def write_report(text: str, out_dir: Path | None = None) -> Path:

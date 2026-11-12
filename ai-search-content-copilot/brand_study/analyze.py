@@ -52,17 +52,26 @@ def _ledger_search_errors(rows: list[dict]) -> dict[tuple[str, str], str]:
     return out
 
 
+def _queries_for(queries, run: str) -> list:
+    """`queries` is one list for every run, or a dict run -> list (runs collected with different query files)."""
+    if isinstance(queries, dict):
+        return list(queries.get(run, []))
+    return list(queries)
+
+
 def build_frames(queries, runs, labeler: Labeler, root: Path | None = None,
-                 ledger_rows: list[dict] | None = None) -> dict[str, pd.DataFrame]:
+                 ledger_rows: list[dict] | None = None,
+                 queries_files: dict[str, str] | None = None) -> dict[str, pd.DataFrame]:
     ledger_rows = bud.read_ledger() if ledger_rows is None else ledger_rows
     errs = _ledger_search_errors(ledger_rows)
     status, organic, refs, local, mentions = [], [], [], [], []
     for run in runs:
         data = extract.load_run(run, root)
-        for q in queries:
+        qfile = (queries_files or {}).get(run)
+        for q in _queries_for(queries, run):
             d = data.get(q.id, {"search": None, "ai_overview": None})
             sw, aw = d["search"], d["ai_overview"]
-            status.append(extract.query_status_row(q, run, sw, aw, errs.get((run, q.id))))
+            status.append(extract.query_status_row(q, run, sw, aw, errs.get((run, q.id)), qfile))
             if sw is None:
                 continue
             body = sw.get("response") or {}
@@ -275,6 +284,8 @@ def stability_table(status: pd.DataFrame, organic: pd.DataFrame, refs: pd.DataFr
     st = status.set_index(["run", "query_id"])
     rows = []
     for qid in status.loc[status["run"] == run_a, "query_id"]:
+        if (run_b, qid) not in st.index:
+            continue  # the two runs were collected with different query sets
         sa, sb = st.loc[(run_a, qid)], st.loc[(run_b, qid)]
         if sa["search_outcome"] == "" or sb["search_outcome"] == "":
             continue
@@ -293,6 +304,30 @@ def stability_table(status: pd.DataFrame, organic: pd.DataFrame, refs: pd.DataFr
     return pd.DataFrame(rows, columns=cols)
 
 
+def _segment_status(status: pd.DataFrame, run: str, sector: str, qtype: str) -> pd.DataFrame:
+    s = status[status["run"] == run]
+    if sector != "all":
+        s = s[s["sector"] == sector]
+    if qtype != "all":
+        s = s[s["query_type"] == qtype]
+    return s
+
+
+def _aio_rate_rows(seg, s: pd.DataFrame) -> list[dict]:
+    """AIO rate (Wilson CI) and the status counts for the status rows `s` of one segment."""
+    counts = s["aio_status"].value_counts().to_dict()
+    n_present = sum(counts.get(x, 0) for x in PRESENT)
+    n_failed = counts.get("followup_failed", 0)
+    denom = n_present + n_failed + counts.get("absent", 0) + counts.get("error", 0)
+    lo, hi = wilson(n_present + n_failed, denom)
+    rows = [_row(seg, "aio", "", "aio_rate", (n_present + n_failed) / denom if denom else NAN, denom,
+                 ci_low=lo, ci_high=hi)]
+    for st_name in ("present_inline", "present_followup", "followup_failed", "absent", "error",
+                    "search_failed", "not_collected"):
+        rows.append(_row(seg, "aio", "", f"n_{st_name}", counts.get(st_name, 0), len(s)))
+    return rows
+
+
 def summarize(frames: dict, runs, threshold: float = config.DEFAULT_PROVISIONAL_THRESHOLD) -> pd.DataFrame:
     status = frames["query_status"]
     organic_items = _domain_items(frames["organic_results"], "rank")
@@ -307,21 +342,8 @@ def summarize(frames: dict, runs, threshold: float = config.DEFAULT_PROVISIONAL_
         rows += _surface_rows(seg, "aio_reference", present_keys, ref_items, {}, threshold)
         rows += _surface_rows(seg, "aio_mention", present_keys, mention_items, unconfirmed, threshold)
         # AIO rate
-        s = status[status["run"] == run]
-        if sector != "all":
-            s = s[s["sector"] == sector]
-        if qtype != "all":
-            s = s[s["query_type"] == qtype]
-        counts = s["aio_status"].value_counts().to_dict()
-        n_present = sum(counts.get(x, 0) for x in PRESENT)
-        n_failed = counts.get("followup_failed", 0)
-        denom = n_present + n_failed + counts.get("absent", 0) + counts.get("error", 0)
-        lo, hi = wilson(n_present + n_failed, denom)
-        rows.append(_row(seg, "aio", "", "aio_rate", (n_present + n_failed) / denom if denom else NAN, denom,
-                         ci_low=lo, ci_high=hi))
-        for st_name in ("present_inline", "present_followup", "followup_failed", "absent", "error",
-                        "search_failed", "not_collected"):
-            rows.append(_row(seg, "aio", "", f"n_{st_name}", counts.get(st_name, 0), len(s)))
+        s = _segment_status(status, run, sector, qtype)
+        rows += _aio_rate_rows(seg, s)
         # Local pack (descriptive, local queries only)
         if qtype in ("local", "all"):
             loc = s[s["query_type"] == "local"]
@@ -340,9 +362,13 @@ def summarize(frames: dict, runs, threshold: float = config.DEFAULT_PROVISIONAL_
 
 
 def run_analysis(queries, runs, labeler: Labeler, root: Path | None = None, out_dir: Path | None = None,
-                 threshold: float = config.DEFAULT_PROVISIONAL_THRESHOLD, ledger_rows=None) -> dict:
-    frames = build_frames(queries, runs, labeler, root, ledger_rows)
+                 threshold: float = config.DEFAULT_PROVISIONAL_THRESHOLD, ledger_rows=None,
+                 queries_files: dict[str, str] | None = None) -> dict:
+    from brand_study import wording
+    frames = build_frames(queries, runs, labeler, root, ledger_rows, queries_files)
     frames["summary_by_segment"] = summarize(frames, runs, threshold)
+    frames["summary_by_wording"] = wording.summarize_wording(frames, runs, threshold)
+    frames["wording_pairs"], frames["wording_paired_summary"] = wording.paired_wording(frames, runs)
     frames["overlap_by_query"] = overlap_table(frames["query_status"], frames["organic_results"],
                                                frames["aio_references"])
     a, b = (list(runs) + [None, None])[:2]

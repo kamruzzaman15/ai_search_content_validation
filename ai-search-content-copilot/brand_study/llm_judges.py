@@ -630,10 +630,14 @@ class VoteStore:
 
 
 def pending_ids(judge: str, model: str, records: list[dict], store: VoteStore, *, retry_abstentions: bool = False,
-                digest: str | None = None, prompt_version: str = PROMPT_VERSION) -> list[str]:
+                digest: str | None = None, prompt_version: str = PROMPT_VERSION, new_only: bool = False) -> list[str]:
+    """Items this judge still has to vote on. `new_only` (llm-label --judge-new-only): an item with ANY earlier
+    vote from this judge (same model and prompt) is kept, even if its evidence changed since."""
     out = []
     for r in records:
         v = store.get(judge, model, prompt_version, r["item_id"], r["evidence_sha"])
+        if v is None and new_only:
+            v = store.latest_any(judge, model, prompt_version, r["item_id"])
         if v is None or (retry_abstentions and v.get("status") == "abstain") or \
                 (digest and v.get("model_digest") and v.get("model_digest") != digest):
             out.append(r["item_id"])
@@ -687,14 +691,14 @@ def run_batches(judge, batches: list[Batch], pending: set[str], store: VoteStore
 
 def run_judges(selected: list[dict], judge_names, store: VoteStore, *, batch_size: int, make_judge: Callable,
                ollama_context: Callable, runs, retry_abstentions: bool = False, rejudge_on_digest_change: bool = False,
-               log: Callable = print) -> dict:
+               new_only: bool = False, log: Callable = print) -> dict:
     """Judges run one after the other (gemma -> qwen -> claude); an Ollama model is pulled only if it has
     pending work and is deleted when its block closes, before the next one is pulled."""
     batches = make_batches(selected, batch_size)
     summary = {}
     for name in [j for j in config.LLM_JUDGE_ORDER if j in judge_names]:
         kind, model = config.LLM_JUDGES[name]
-        pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions)
+        pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions, new_only=new_only)
         if not pend and not (rejudge_on_digest_change and kind == "ollama"):
             log(f"{name} ({model}): nothing pending; skipped (no pull)")
             summary[name] = 0
@@ -706,7 +710,7 @@ def run_judges(selected: list[dict], judge_names, store: VoteStore, *, batch_siz
                 digest = judge.read_digest()
                 if rejudge_on_digest_change and digest:
                     pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions,
-                                       digest=digest)
+                                       digest=digest, new_only=new_only)
                 summary[name] = run_batches(judge, batches, set(pend), store, runs, log)
         else:
             judge = make_judge(name)
@@ -741,12 +745,13 @@ class DryRunJudge:
 
 
 def dry_run_rows(selected: list[dict], judge_names, store: VoteStore, batch_size: int, *,
-                 retry_abstentions: bool = False, rejudge_on_digest_change: bool = False) -> list[DryRunJudge]:
+                 retry_abstentions: bool = False, rejudge_on_digest_change: bool = False,
+                 new_only: bool = False) -> list[DryRunJudge]:
     batches = make_batches(selected, batch_size)
     rows = []
     for name in [j for j in config.LLM_JUDGE_ORDER if j in judge_names]:
         kind, model = config.LLM_JUDGES[name]
-        pend = set(pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions))
+        pend = set(pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions, new_only=new_only))
         row = DryRunJudge(name, model, kind, cached=len(selected) - len(pend), pending=len(pend))
         row.not_final = sum(1 for r in selected if r["item_id"] in pend and not r.get("hash_final", True))
         row.batches = sum(1 for b in batches if any(r["item_id"] in pend for _, r in b.entries))
