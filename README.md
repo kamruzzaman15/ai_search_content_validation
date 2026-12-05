@@ -282,6 +282,26 @@ python3 -m brand_study analyze                        # CSVs + report.md (0 sear
 python3 -m brand_study analyze --runs v2_run1,v2_run2 --out-dir outputs/brand_study/results_v2
 ```
 
+### Results (v2 query set, 100 Florida queries × 2 runs, collected 2026-11-12/13)
+
+The three LLM judges labeled 879 items and agreed unanimously on 766 (87%); only those labels were used. The other 113 (2-of-3 or no majority) stay unlabeled, about 7% of the items in the report, so small-business shares are lower bounds (the report is marked provisional).
+
+| Share of… | Google organic top 10 | AI Overview cited sources | Businesses named in AI Overview text |
+|---|---|---|---|
+| Small/local businesses | 21–23% | 13–15% | 3–5% |
+| Big brands | 4–5% | 5% | 65–68% |
+| Marketplaces/retailers | 5–6% | 13–15% | 8–10% |
+
+- **AI Overviews appeared on 86–88% of queries:** every broad query and 71–76% of local ("… in Tampa") queries.
+- **Small businesses lose ground in AI Overviews:** about 1 in 5 organic domains, about 1 in 7 AI Overview sources, and only 3–5% of the businesses the AI Overview text names. Two-thirds of the named businesses are big brands.
+- **Marketplaces gain:** they are cited 2–3 times as often in AI Overviews as in the organic top 10.
+- **Wording:** natural-language questions always triggered an AI Overview (100% vs 79% for "best …", run 1: +21 pp, 95% CI [+7.5, +34.6]). They did not significantly change small-business visibility.
+- **Overlap and stability:** 43–81% of AI Overview sources also rank in the organic top 10. Between runs, AI Overview sources change about as much as the organic results (Jaccard 0.28–0.46 vs 0.21–0.39).
+- **Local queries:** 95–96% show a map pack, and about 80% of its places are small/local businesses. It is a separate box, not part of the AI Overview.
+- The v1 runs (50 queries, 2026-11-11) show the same pattern: 28–30% small/local in the organic results, 15–16% in AI Overview sources and 1–6% of named businesses.
+
+Observational, one state, desktop, no personalisation, small cells; see the report's Limitations section.
+
 It also includes an **Ollama model lifecycle helper** for Part 2. It downloads a model, uses it, and then deletes it, so it doesn't fill the shared disk.
 
 The full documentation is in [ai-search-content-copilot/README.md](ai-search-content-copilot/README.md#brand-visibility-study-part-1).
