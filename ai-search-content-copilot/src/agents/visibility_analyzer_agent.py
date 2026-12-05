@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from src.llm_client import call_llm, parse_json_response
 from src.schemas import GEOSimResult, ProductFacts, VisibilityGap
+from src.agents.fallback_tracking import record_fallback
 
 
 SYSTEM_PROMPT = """\
@@ -86,9 +87,16 @@ def run(
     sim_results: list[GEOSimResult],
     model: str | None = None,
     token: str | None = None,
+    page_type: str = "product",
 ) -> list[VisibilityGap]:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(facts, sim_results)
+    if page_type == "local_business":
+        prompt = ("Find concrete visibility gaps in the local business page, using only these facts and "
+                  "simulated answers. Return a JSON array with exactly these fields and allowed values:\n"
+                  + SCHEMA_EXAMPLE + "\nFacts:\n"
+                  + facts.model_dump_json(indent=2) + "\nAnswers:\n"
+                  + "\n".join(r.model_dump_json() for r in sim_results))
     raw = call_llm(prompt, model=model, token=token, max_new_tokens=1536, temperature=0.2)
 
     try:
@@ -96,7 +104,9 @@ def run(
         if isinstance(data, dict) and "gaps" in data:
             data = data["gaps"]
         return [VisibilityGap.model_validate(item) for item in data]
-    except Exception:
+    except Exception as exc:
+        if page_type == "local_business":
+            record_fallback("visibility_analyzer", exc)
         # Fallback: derive basic gaps from simulation scores
         gaps: list[VisibilityGap] = []
         for r in sim_results:

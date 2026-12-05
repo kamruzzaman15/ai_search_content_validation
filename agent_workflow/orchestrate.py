@@ -161,6 +161,11 @@ class Runner:
         cfg = self.roles[role]
         self.step += 1
         stem = f"{self.step:02d}_{name}"
+        done = self.run_dir / f"{stem}.output.md"
+        if done.exists():
+            # Resuming: steps run in a fixed order, so a saved output belongs to this same step.
+            print(f"  -> {ROLE_LABELS[role]}: reusing {done.name} (resumed run)", flush=True)
+            return done.read_text()
         (self.run_dir / f"{stem}.prompt.md").write_text(prompt)
         print(f"  -> {ROLE_LABELS[role]} [{cfg.tool}, effort={cfg.effort}"
               f"{', model=' + cfg.model if cfg.model else ''}] ...", flush=True)
@@ -383,6 +388,7 @@ def main() -> None:
                         choices=["auto", "acceptEdits", "bypassPermissions"],
                         help="Permission mode for a Claude implementer")
     parser.add_argument("--plan-file", help="Skip planning and implement this already-approved plan")
+    parser.add_argument("--resume", help="Continue an interrupted run in this run folder, reusing finished steps")
     parser.add_argument("--yes", action="store_true", help="Skip confirmation prompts")
     args = parser.parse_args()
 
@@ -409,8 +415,13 @@ def main() -> None:
     if not _confirm("Start?", args.yes):
         sys.exit("Cancelled.")
 
-    run_dir = Path(__file__).resolve().parent / "runs" / time.strftime("%Y%m%d-%H%M%S")
-    run_dir.mkdir(parents=True)
+    if args.resume:
+        run_dir = Path(args.resume).resolve()
+        if not run_dir.is_dir():
+            sys.exit(f"--resume: {run_dir} is not a run folder")
+    else:
+        run_dir = Path(__file__).resolve().parent / "runs" / time.strftime("%Y%m%d-%H%M%S")
+        run_dir.mkdir(parents=True)
     (run_dir / "task.md").write_text(task)
     (run_dir / "config.json").write_text(json.dumps({r: asdict(c) for r, c in roles.items()}, indent=2))
     runner = Runner(roles, workdir, run_dir, args.timeout, args.claude_impl_permission)

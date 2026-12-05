@@ -2,7 +2,8 @@ from __future__ import annotations
 import json
 import os
 from src.llm_client import call_llm, parse_json_response
-from src.schemas import ProductFacts
+from src.schemas import ProductFacts, LocalBusinessFacts
+from src.agents.fallback_tracking import record_fallback
 
 
 SYSTEM_PROMPT = """\
@@ -69,17 +70,35 @@ JSON:
 """
 
 
-def run(bundle: dict, product_line_hint: str = "", model: str | None = None, token: str | None = None) -> ProductFacts:
+LOCAL_SYSTEM = "Extract local business facts from the page evidence only. Use an empty field when absent. Give source quotes for services, amenities and differentiators. Return only JSON."
+LOCAL_SCHEMA = '''{
+  "business_name": "string", "business_category": "string", "short_summary": "string",
+  "address": "string", "city": "string", "telephone": "string", "email": "string",
+  "opening_hours": ["string"],
+  "services": [{"point": "string", "evidence": ["verbatim source quote"]}],
+  "amenities": [{"point": "string", "evidence": ["verbatim source quote"]}],
+  "differentiators": [{"point": "string", "evidence": ["verbatim source quote"]}],
+  "claims_needing_review": ["string"], "missing_information": ["string"]
+}'''
+
+
+def run(bundle: dict, product_line_hint: str = "", model: str | None = None, token: str | None = None,
+        page_type: str = "product") -> ProductFacts | LocalBusinessFacts:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(bundle, product_line_hint)
+    if page_type == "local_business":
+        evidence = prompt.split("--- EVIDENCE ---", 1)[1].split("--- END EVIDENCE ---", 1)[0]
+        prompt = f"{LOCAL_SYSTEM}\n--- EVIDENCE ---{evidence}--- END EVIDENCE ---\nSchema: {LOCAL_SCHEMA}\nJSON:"
     raw = call_llm(prompt, model=model, token=token, max_new_tokens=2048, temperature=0.2)
 
     try:
         data = parse_json_response(raw)
-        return ProductFacts.model_validate(data)
-    except Exception:
+        return (LocalBusinessFacts if page_type == "local_business" else ProductFacts).model_validate(data)
+    except Exception as exc:
         # Return a minimal valid object so the pipeline doesn't crash
-        return ProductFacts(
-            product_name=bundle.get("page_title", "Unknown"),
-            missing_information=["Agent failed to parse structured output. Raw response saved."],
-        )
+        if page_type == "local_business":
+            record_fallback("product_research", exc)
+            return LocalBusinessFacts(business_name=bundle.get("page_title", "Unknown"),
+                                      missing_information=["Agent failed to parse structured output."])
+        return ProductFacts(product_name=bundle.get("page_title", "Unknown"),
+                            missing_information=["Agent failed to parse structured output. Raw response saved."])

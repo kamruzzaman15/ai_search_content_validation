@@ -1,0 +1,6 @@
+{
+  "planner":       {"tool": "claude", "effort": "high",   "model": "claude-opus-5-5"},
+  "plan_reviewer": {"tool": "codex",  "effort": "medium", "model": "gpt-6.1-sol"},
+  "implementer":   {"tool": "codex",  "effort": "high",   "model": "gpt-6-sol"},
+  "code_reviewer": {"tool": "claude", "effort": "high",   "model": "claude-opus-5-5"}
+}

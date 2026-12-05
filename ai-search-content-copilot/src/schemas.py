@@ -59,6 +59,30 @@ class ProductFacts(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
 
 
+class LocalBusinessFacts(BaseModel):
+    business_name: str = ""
+    business_category: str = ""
+    short_summary: str = ""
+    address: str = ""
+    city: str = ""
+    telephone: str = ""
+    email: str = ""
+    opening_hours: list[str] = Field(default_factory=list)
+    services: list[EvidencedPoint] = Field(default_factory=list)
+    amenities: list[EvidencedPoint] = Field(default_factory=list)
+    differentiators: list[EvidencedPoint] = Field(default_factory=list)
+    claims_needing_review: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+
+    @property
+    def product_name(self) -> str:
+        return self.business_name
+
+    @property
+    def product_line(self) -> str:
+        return self.business_category
+
+
 # ---------------------------------------------------------------------------
 # Claim audit
 # ---------------------------------------------------------------------------
