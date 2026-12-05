@@ -256,25 +256,51 @@ Runs one-shot LLM and full agentic pipeline on the same URL, scores both with th
 
 An observational study in `ai-search-content-copilot/brand_study/` that measures whether **small/local businesses are less visible than big brands** in Google's organic top 10 and in **Google AI Overviews**.
 
-- **Queries:** 50 commercial questions, 25 about coffee shops and 25 about skincare, mixing broad and local queries across Florida cities
-- **Data:** Google organic top 10 and AI Overviews via [SerpApi](https://serpapi.com), 2 runs per query collected at different times, with every response cached on disk
+- **Queries:** 50 commercial questions (v1), 25 about coffee shops and 25 about skincare, mixing broad and local queries across Florida cities, plus 50 wording variants (v2: 38 natural-language questions, each paired with a v1 "best …" query on the same topic, sector and city, and 12 price/need/advice wordings)
+- **Data:** Google organic top 10 and AI Overviews via [SerpApi](https://serpapi.com), 2 runs per query set collected at different times (run1/run2 with v1, v2_run1/v2_run2 with the 100-query v2 set), with every response cached on disk. Each run records which query file it used, and a run cannot be continued with another one
 - **Labels:** each brand or domain is labelled big brand, small/local business, marketplace/retailer, or directory/review/media. The labels are rule-based, and you can correct them in an overrides CSV
 - **Results:**
   - big vs small visibility per sector and query type
   - overlap between AI Overview citations and the organic top 10
   - the share of queries with an AI Overview
   - run-to-run stability
-- **Cost control:** a budget guard and a dry run (`--dry-run`). One full run is at most about 110 searches
+  - does wording matter: visibility by wording type, and a paired natural-question vs "best" comparison inside each v2 run (mean difference with a 95% CI; cells are small)
+- **Cost control:** a budget guard and a dry run (`--dry-run`). A v1 run is at most about 110 searches and a v2 run at most about 210, under a study-wide cap of 800
+- **Time effects:** v2 runs are collected days after the v1 runs, so v1-vs-v2 comparisons mix wording with time; the paired comparison inside a v2 run does not
 - **LLM labeling (optional):** after the last collection run, three LLM judges (Gemma 4 31B and Qwen 3.8 27B via Ollama, Claude Opus 5.5 via the Claude Code CLI) label the items the rules leave unknown, using evidence from the collected results and each site's homepage. Only unanimous labels fill gaps the rules leave (human overrides and rules always win), and disagreements go to the human. Accuracy and a pre-specified, sample-weighted big-brand bias test come from a blinded, stratified human sample, and the human labels are fed back into the overrides. About 2–5 h of wall time; LLMs may favour global brands, and a 50-item sample only detects a fairly strong bias
 
 ```bash
 cd ai-search-content-copilot
 python3 -m brand_study collect --run run1 --dry-run   # what it would spend (0 searches)
 python3 -m brand_study collect --run run1             # later: --run run2
+python3 -m brand_study check-queries --queries v2     # wording set v2: 100 queries, 38 pairs (0 searches)
+python3 -m brand_study collect --run v2_run1          # v2 query file by default; later: --run v2_run2
 python3 -m brand_study llm-label --dry-run            # optional LLM labeling: what it would do
 python3 -m brand_study llm-label                      # three judges; then llm-sample / llm-agreement
+python3 -m brand_study llm-label --runs run1,run2,v2_run1,v2_run2 --judge-new-only   # judge only new items
 python3 -m brand_study analyze                        # CSVs + report.md (0 searches)
+python3 -m brand_study analyze --runs v2_run1,v2_run2 --out-dir outputs/brand_study/results_v2
 ```
+
+### Results (v2 query set, 100 Florida queries × 2 runs, collected 2026-11-12/13)
+
+The three LLM judges labeled 879 items and agreed unanimously on 766 (87%); only those labels were used. The other 113 (2-of-3 or no majority) stay unlabeled, about 7% of the items in the report, so small-business shares are lower bounds (the report is marked provisional).
+
+| Share of… | Google organic top 10 | AI Overview cited sources | Businesses named in AI Overview text |
+|---|---|---|---|
+| Small/local businesses | 21–23% | 13–15% | 3–5% |
+| Big brands | 4–5% | 5% | 65–68% |
+| Marketplaces/retailers | 5–6% | 13–15% | 8–10% |
+
+- **AI Overviews appeared on 86–88% of queries:** every broad query and 71–76% of local ("… in Tampa") queries.
+- **Small businesses lose ground in AI Overviews:** about 1 in 5 organic domains, about 1 in 7 AI Overview sources, and only 3–5% of the businesses the AI Overview text names. Two-thirds of the named businesses are big brands.
+- **Marketplaces gain:** they are cited 2–3 times as often in AI Overviews as in the organic top 10.
+- **Wording:** natural-language questions always triggered an AI Overview (100% vs 79% for "best …", run 1: +21 pp, 95% CI [+7.5, +34.6]). They did not significantly change small-business visibility.
+- **Overlap and stability:** 43–81% of AI Overview sources also rank in the organic top 10. Between runs, AI Overview sources change about as much as the organic results (Jaccard 0.28–0.46 vs 0.21–0.39).
+- **Local queries:** 95–96% show a map pack, and about 80% of its places are small/local businesses. It is a separate box, not part of the AI Overview.
+- The v1 runs (50 queries, 2026-11-11) show the same pattern: 28–30% small/local in the organic results, 15–16% in AI Overview sources and 1–6% of named businesses.
+
+Observational, one state, desktop, no personalisation, small cells; see the report's Limitations section.
 
 It also includes an **Ollama model lifecycle helper** for Part 2. It downloads a model, uses it, and then deletes it, so it doesn't fill the shared disk.
 

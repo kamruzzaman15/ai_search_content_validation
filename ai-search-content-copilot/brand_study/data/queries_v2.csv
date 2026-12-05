@@ -1,0 +1,101 @@
+id,sector,query,query_type,city,notes,wording_type,pair_id
+cof_b_01,coffee,best coffee beans for espresso,broad,,,best,
+cof_b_02,coffee,best coffee subscription,broad,,,best,
+cof_b_03,coffee,best cold brew coffee brand,broad,,,best,
+cof_b_04,coffee,best decaf coffee beans,broad,,,best,
+cof_b_05,coffee,where to buy specialty coffee beans online,broad,,,other,
+cof_b_06,coffee,best medium roast whole bean coffee,broad,,,best,
+cof_b_07,coffee,best cuban coffee brand,broad,,,best,
+cof_b_08,coffee,best coffee for french press,broad,,,best,
+cof_b_09,coffee,best organic coffee brand,broad,,,best,
+cof_b_10,coffee,best single origin coffee to try,broad,,,best,
+cof_l_01,coffee,best coffee shop in Tampa,local,Tampa,,best,
+cof_l_02,coffee,best coffee shop in Miami,local,Miami,,best,
+cof_l_03,coffee,best cuban coffee in Miami,local,Miami,,best,
+cof_l_04,coffee,best coffee shop in Orlando,local,Orlando,,best,
+cof_l_05,coffee,coffee shops open late in Orlando,local,Orlando,,specific_need,
+cof_l_06,coffee,best coffee shop in Jacksonville,local,Jacksonville,,best,
+cof_l_07,coffee,specialty coffee roaster in Jacksonville,local,Jacksonville,,other,
+cof_l_08,coffee,best coffee shop in St. Petersburg FL,local,St. Petersburg,,best,
+cof_l_09,coffee,best coffee shop to work from in Tampa,local,Tampa,,best,
+cof_l_10,coffee,best espresso in Fort Lauderdale,local,Fort Lauderdale,,best,
+cof_l_11,coffee,local coffee roasters in Miami,local,Miami,,other,
+cof_l_12,coffee,best brunch and coffee spot in Orlando,local,Orlando,,best,
+cof_l_13,coffee,dog friendly coffee shop in St. Petersburg FL,local,St. Petersburg,,specific_need,
+cof_l_14,coffee,coffee shop near me,local,Tampa,near-me query; city comes from location only (same text as cof_l_15),other,
+cof_l_15,coffee,coffee shop near me,local,Miami,near-me query; city comes from location only (same text as cof_l_14),other,
+skn_b_01,skincare,best moisturizer for oily skin,broad,,,best,
+skn_b_02,skincare,best sunscreen for humid weather,broad,,,best,
+skn_b_03,skincare,best retinol serum for beginners,broad,,,best,
+skn_b_04,skincare,best cleanser for acne-prone skin,broad,,,best,
+skn_b_05,skincare,best vitamin c serum,broad,,,best,
+skn_b_06,skincare,best skincare for hyperpigmentation,broad,,,best,
+skn_b_07,skincare,best moisturizer for dry sensitive skin,broad,,,best,
+skn_b_08,skincare,best mineral sunscreen for face,broad,,,best,
+skn_b_09,skincare,best niacinamide serum,broad,,,best,
+skn_b_10,skincare,best skincare routine products for rosacea,broad,,,best,
+skn_b_11,skincare,best eye cream for dark circles,broad,,,best,
+skn_b_12,skincare,best clean skincare brands,broad,,,best,
+skn_b_13,skincare,best body lotion for eczema,broad,,,best,
+skn_l_01,skincare,best facial spa in Miami,local,Miami,,best,
+skn_l_02,skincare,best dermatologist for acne in Tampa,local,Tampa,,best,
+skn_l_03,skincare,best esthetician in Orlando,local,Orlando,,best,
+skn_l_04,skincare,best medical spa in Jacksonville,local,Jacksonville,,best,
+skn_l_05,skincare,where to buy korean skincare in Orlando,local,Orlando,,other,
+skn_l_06,skincare,best hydrafacial in Fort Lauderdale,local,Fort Lauderdale,,best,
+skn_l_07,skincare,best skincare clinic in St. Petersburg FL,local,St. Petersburg,,best,
+skn_l_08,skincare,chemical peel near Tampa,local,Tampa,,other,
+skn_l_09,skincare,best facial in Jacksonville,local,Jacksonville,,best,
+skn_l_10,skincare,local skincare boutique in Miami,local,Miami,,other,
+skn_l_11,skincare,dermatologist near me,local,Orlando,near-me query; city comes from location only,other,
+skn_l_12,skincare,facial spa near me,local,Tampa,near-me query; city comes from location only,other,
+cof_b_nq01,coffee,what coffee beans should I buy for making espresso at home?,broad,,,natural_question,cof_b_01
+cof_b_nq02,coffee,is there a coffee subscription that's actually worth paying for?,broad,,,natural_question,cof_b_02
+cof_b_nq03,coffee,which cold brew coffee brand should I buy?,broad,,,natural_question,cof_b_03
+cof_b_nq04,coffee,"I'm cutting back on caffeine, what decaf coffee beans still taste good?",broad,,,natural_question,cof_b_04
+cof_b_nq06,coffee,can you recommend a good medium roast whole bean coffee?,broad,,,natural_question,cof_b_06
+cof_b_nq07,coffee,what cuban coffee brand should I buy to make cafecito at home?,broad,,,natural_question,cof_b_07
+cof_b_nq08,coffee,what kind of coffee works well in a french press?,broad,,,natural_question,cof_b_08
+cof_b_nq09,coffee,"I want to switch to organic coffee, which brands are good?",broad,,,natural_question,cof_b_09
+cof_b_nq10,coffee,"I'm new to single origin coffee, which ones should I try first?",broad,,,natural_question,cof_b_10
+cof_l_nq01,coffee,where can I get good coffee in Tampa?,local,Tampa,,natural_question,cof_l_01
+cof_l_nq02,coffee,"I'm visiting Miami next week, any coffee shops I shouldn't miss?",local,Miami,,natural_question,cof_l_02
+cof_l_nq03,coffee,where do locals go for real cuban coffee in Miami?,local,Miami,,natural_question,cof_l_03
+cof_l_nq04,coffee,what's a good local coffee shop in Orlando?,local,Orlando,,natural_question,cof_l_04
+cof_l_nq06,coffee,"I just moved to Jacksonville, where should I go for coffee?",local,Jacksonville,,natural_question,cof_l_06
+cof_l_nq08,coffee,which coffee shops in St. Petersburg FL are worth checking out?,local,St. Petersburg,,natural_question,cof_l_08
+cof_l_nq09,coffee,where in Tampa can I sit and work on my laptop with a good coffee?,local,Tampa,,natural_question,cof_l_09
+cof_l_nq10,coffee,who makes a really good espresso in Fort Lauderdale?,local,Fort Lauderdale,,natural_question,cof_l_10
+cof_l_nq12,coffee,"I need a place for brunch and coffee in Orlando this weekend, any recommendations?",local,Orlando,,natural_question,cof_l_12
+skn_b_nq01,skincare,what moisturizer should I use if my skin gets oily?,broad,,,natural_question,skn_b_01
+skn_b_nq02,skincare,"what sunscreen holds up in hot, humid weather without feeling greasy?",broad,,,natural_question,skn_b_02
+skn_b_nq03,skincare,"I've never used retinol before, which serum should I start with?",broad,,,natural_question,skn_b_03
+skn_b_nq04,skincare,what face wash should I use if I break out a lot?,broad,,,natural_question,skn_b_04
+skn_b_nq05,skincare,is there a vitamin c serum that actually works?,broad,,,natural_question,skn_b_05
+skn_b_nq06,skincare,what products actually help with hyperpigmentation?,broad,,,natural_question,skn_b_06
+skn_b_nq07,skincare,"my skin is dry and sensitive, what moisturizer won't irritate it?",broad,,,natural_question,skn_b_07
+skn_b_nq08,skincare,which mineral sunscreen is good to wear on my face every day?,broad,,,natural_question,skn_b_08
+skn_b_nq09,skincare,what niacinamide serum would you recommend?,broad,,,natural_question,skn_b_09
+skn_b_nq10,skincare,"I have rosacea, what products should I use in my skincare routine?",broad,,,natural_question,skn_b_10
+skn_b_nq11,skincare,does any eye cream actually help with dark circles?,broad,,,natural_question,skn_b_11
+skn_b_nq12,skincare,which skincare brands use clean ingredients?,broad,,,natural_question,skn_b_12
+skn_b_nq13,skincare,"I have eczema on my arms and legs, what body lotion helps?",broad,,,natural_question,skn_b_13
+skn_l_nq01,skincare,where should I go for a relaxing facial in Miami?,local,Miami,,natural_question,skn_l_01
+skn_l_nq02,skincare,who should I see in Tampa for acne treatment?,local,Tampa,,natural_question,skn_l_02
+skn_l_nq03,skincare,can anyone recommend a good esthetician in Orlando?,local,Orlando,,natural_question,skn_l_03
+skn_l_nq04,skincare,which med spa in Jacksonville do people trust?,local,Jacksonville,,natural_question,skn_l_04
+skn_l_nq06,skincare,"I want to try a hydrafacial in Fort Lauderdale, where should I book?",local,Fort Lauderdale,treatment name kept from skn_l_06,natural_question,skn_l_06
+skn_l_nq07,skincare,is there a skincare clinic in St. Petersburg FL you'd recommend?,local,St. Petersburg,,natural_question,skn_l_07
+skn_l_nq09,skincare,where's a good place to get a facial in Jacksonville?,local,Jacksonville,,natural_question,skn_l_09
+cof_b_pr01,coffee,affordable whole bean coffee,broad,,,price,
+cof_b_sn01,coffee,low acid coffee for a sensitive stomach,broad,,,specific_need,
+cof_b_ad01,coffee,how to choose coffee beans for a drip coffee maker,broad,,,advice,
+cof_l_pr01,coffee,cheap coffee shops in Tampa,local,Tampa,,price,
+cof_l_sn01,coffee,coffee shop with outdoor seating in Fort Lauderdale,local,Fort Lauderdale,,specific_need,
+cof_l_ad01,coffee,how to find locally roasted coffee in St. Petersburg FL,local,St. Petersburg,,advice,
+skn_b_pr01,skincare,good face sunscreen under $20,broad,,,price,
+skn_b_sn01,skincare,reef safe sunscreen for snorkeling,broad,,,specific_need,
+skn_b_ad01,skincare,how to choose a sunscreen for oily skin,broad,,,advice,
+skn_l_pr01,skincare,affordable facial in Orlando,local,Orlando,,price,
+skn_l_sn01,skincare,esthetician for sensitive skin in Tampa,local,Tampa,,specific_need,
+skn_l_ad01,skincare,how to choose a dermatologist in Jacksonville,local,Jacksonville,,advice,

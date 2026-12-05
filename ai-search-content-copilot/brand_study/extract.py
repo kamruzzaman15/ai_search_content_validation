@@ -293,7 +293,7 @@ def aio_mention_rows(run: str, query_id: str, ai: dict | None, alias_index: Alia
 
 
 def query_status_row(query, run: str, search_wrap: dict | None, aio_wrap: dict | None,
-                     ledger_error: str | None = None) -> dict:
+                     ledger_error: str | None = None, queries_file: str | None = None) -> dict:
     status, detail = aio_status(search_wrap, aio_wrap, ledger_error)
     body = _dict((search_wrap or {}).get("response"))
     org = organic_rows(run, query.id, body) if search_wrap else []
@@ -309,4 +309,6 @@ def query_status_row(query, run: str, search_wrap: dict | None, aio_wrap: dict |
         "n_organic_domains": len({r["root_domain"] for r in org if r["root_domain"]}),
         "has_local_pack": bool(lp), "n_local_pack": len(lp),
         "n_aio_refs": len(aio_reference_rows(run, query.id, ai)),
+        "wording_type": getattr(query, "wording_type", "") or "", "pair_id": getattr(query, "pair_id", "") or "",
+        "queries_file": queries_file if queries_file is not None else (meta.get("queries_file") or ""),
     }

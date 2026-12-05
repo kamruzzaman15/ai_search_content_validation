@@ -134,10 +134,12 @@ def test_fetch_only_and_no_fetch(raw):
 
 
 def test_full_run_writes_redirected_accepted_file(raw, _isolated_llm):
+    real = config.DEFAULT_LLM_OVERRIDES
+    before = real.read_bytes() if real.exists() else None  # the real file may exist (committed labels)
     h = hooks()
     code, text = call(["llm-label", "--yes"], h)
     assert code == 0, text
-    assert _isolated_llm.exists() and not config.DEFAULT_LLM_OVERRIDES.exists()
+    assert _isolated_llm.exists() and (real.read_bytes() if real.exists() else None) == before
     assert h["_events"] == [("pull", "gemma"), ("delete", "gemma"), ("pull", "qwen"), ("delete", "qwen")]
     assert (config.results_dir() / "llm_disagreements.csv").exists()
     assert all(v["model_digest"] == "sha256:gemma4:31b" for v in votes("gemma"))
@@ -171,12 +173,17 @@ def test_full_run_writes_redirected_accepted_file(raw, _isolated_llm):
 
 def test_analyze_llm_overrides_path_and_runs_warning(raw, tmp_path):
     p = tmp_path / "custom.csv"
-    p.write_text("# runs=run1,run2\n# policy=unanimous\nkey_type,key,category,note\n"
+    p.write_text("# runs=run2\n# policy=unanimous\nkey_type,key,category,note\n"
                  "domain,indiecafe.com,small_local,llm_unanimous; x\n")
     code, text = call(["analyze", "--llm-overrides", str(p)])
     report = (config.results_dir() / "report.md").read_text()
-    assert code == 0 and "WARNING: the LLM labels were made from runs run1,run2" in text
+    assert code == 0 and "WARNING: the LLM labels were made from runs run2" in text
     assert "LLM labels loaded (`llm_label_overrides.csv`): 1" in report
+    # analysed runs (run1) are a subset of the labelled runs: no warning (e.g. a v2-only report from all-run labels)
+    p.write_text("# runs=run1,run2,v2_run1\n# policy=unanimous\nkey_type,key,category,note\n"
+                 "domain,indiecafe.com,small_local,llm_unanimous; x\n")
+    code, text = call(["analyze", "--llm-overrides", str(p)])
+    assert code == 0 and "WARNING: the LLM labels" not in text
 
 
 def test_exit_codes(raw):
@@ -331,3 +338,81 @@ def test_llm_sample_policy_without_accepted_file(raw, _isolated_llm, tmp_path):
     assert "no accepted LLM labels file" in text and "evaluating policy unanimous" in text
     code, text = call(["llm-sample", "--runs", "run1", "--llm-overrides", str(tmp_path / "nope.csv"), "--force"])
     assert code == 3 and "file not found" in text
+
+
+# --- query set v2: only new items are judged ---------------------------------------------------
+
+def _all_votes(store, recs, judges=("gemma", "qwen", "claude")):
+    from test_bs_llm_judges import _vote
+    for j in judges:
+        model = config.LLM_JUDGES[j][1]
+        store.append(j, [_vote(r["item_id"], r["evidence_sha"], j, model) for r in recs])
+
+
+def test_judge_new_only_pending_aggregation_and_dry_run_counts(tmp_path):
+    from brand_study import llm_aggregate as la
+    from brand_study import llm_judges as lj
+    from test_bs_llm_judges import records
+    old = records(2)
+    store = lj.VoteStore(tmp_path / "votes", log=lambda m: None)
+    _all_votes(store, old)
+    changed = dict(old[0], evidence_sha="ffffffffffff")  # v2 data added a 3rd query/URL -> new evidence hash
+    new = records(1, prefix="n")[0]
+    recs = [changed, old[1], new]
+    model = config.LLM_JUDGES["claude"][1]
+    assert lj.pending_ids("claude", model, recs, store) == [changed["item_id"], new["item_id"]]
+    assert lj.pending_ids("claude", model, recs, store, new_only=True) == [new["item_id"]]
+    # an earlier abstention is still re-asked with --retry-abstentions
+    from test_bs_llm_judges import _vote
+    store.append("claude", [_vote(old[1]["item_id"], old[1]["evidence_sha"], status="abstain")])
+    assert lj.pending_ids("claude", model, recs, store, new_only=True, retry_abstentions=True) == \
+        [old[1]["item_id"], new["item_id"]]
+    rows = {r.name: r for r in lj.dry_run_rows(recs, ["gemma", "claude"], store, 12, new_only=True)}
+    assert rows["gemma"].pending == 1 and rows["gemma"].cached == 2
+    votes, stale = la.item_votes(changed, store, reuse_stale=True)
+    assert stale and all(v is not None for v in votes.values())
+    assert la.classify(votes, [])[0] == "unanimous"
+    assert cli.new_only_counts(recs, ["gemma", "qwen"], store) == (2, 1)
+
+
+def test_judge_new_only_cli_dry_run(raw):
+    from brand_study import llm_evidence as ev
+    from brand_study import llm_judges as lj
+    from brand_study.labeling import Labeler, load_rules
+    qs = load_queries(warn=False)
+    items, frames = ev.build_items(qs, ["run1"], Labeler(load_rules()))
+    recs = ev.build_evidence(items, ev.build_index(qs, ["run1"]), frames["aio_mentions"], ["run1"],
+                             fetch_enabled=False)
+    _all_votes(lj.VoteStore(log=lambda m: None), [dict(r, evidence_sha="000000000000") for r in recs[:2]])
+    h = hooks(fetch_session=NoSession())
+    code, text = call(["llm-label", "--dry-run", "--judge-new-only", "--no-fetch"], h)
+    assert code == 0, text
+    assert "--judge-new-only: 2 items with earlier votes kept (evidence changed for 2)" in text
+    assert f"pending {len(recs) - 2} " in text and h["claude_runner"].calls == []
+
+
+def test_evidence_sha_unchanged_with_v2_union_queries(raw):
+    """run1-only data gives the same evidence with the v1 list as with the v1+v2 union (no re-judging)."""
+    from brand_study import llm_evidence as ev
+    from brand_study.labeling import Labeler, load_rules
+    from brand_study.runs import queries_by_run, union_queries
+    lab = Labeler(load_rules())
+    v1 = load_queries(warn=False)
+
+    def shas(queries_for_items, queries_for_index):
+        items, frames = ev.build_items(queries_for_items, ["run1"], lab)
+        recs = ev.build_evidence(items, ev.build_index(queries_for_index, ["run1"]), frames["aio_mentions"],
+                                 ["run1"], fetch_enabled=False)
+        return {r["item_id"]: r["evidence_sha"] for r in recs}
+    by_run, _ = queries_by_run(["run1", "v2_run1"])
+    base = shas(v1, v1)
+    assert base and shas(by_run, union_queries(by_run)) == base
+
+
+def test_llm_label_per_run_query_files(raw):
+    """llm-label over v1 and v2 runs: each run uses its own query file; v2-only items join the item set."""
+    v2 = {x.id: x for x in load_queries("v2", warn=False)}
+    write_wrap(config.raw_dir(), "v2_run1", v2["cof_l_nq01"], "search", fx("search_inline_aio.json"))
+    code, text = call(["llm-label", "--runs", "run1,v2_run1", "--dry-run", "--no-fetch"], hooks(fetch_session=NoSession()))
+    assert code == 0, text
+    assert "runs collected: run1,v2_run1" in text

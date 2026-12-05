@@ -28,6 +28,9 @@ RETRY_NOTE = ("Your previous answer for these ids was missing or invalid. Reply 
               "required format.")
 REASON_CHARS = 300
 OLLAMA_RETRY_PAUSE = 30  # seconds before the single retry of a transport error or HTTP 5xx
+# Opt-in for a shared GPU: BRAND_STUDY_GPU_FALLBACK=cpu runs a batch on the CPU when the GPU lacks room for the model.
+GPU_MIN_FREE_MB = int(os.environ.get("BRAND_STUDY_GPU_MIN_FREE_MB", "22000"))
+CPU_READ_TIMEOUT = 3600  # a 27-31B model on the CPU needs minutes per batch
 
 
 class JudgeError(Exception):
@@ -277,6 +280,29 @@ class OllamaJudge:
         self.sleep = sleep or time.sleep
         self.think = True
         self.digest = ""
+        self.placement = ""
+
+    def _on_gpu(self) -> bool:
+        """True if Ollama already holds this model with layers in GPU memory."""
+        try:
+            r = self.api.session.get(f"{self.api.base_url}/api/ps", timeout=10)
+            models = r.json().get("models", []) if r.status_code == 200 else []
+        except Exception:
+            return False
+        return any(self.model in (m.get("model"), m.get("name")) and m.get("size_vram", 0) > 0 for m in models)
+
+    def _use_cpu(self) -> bool:
+        if os.environ.get("BRAND_STUDY_GPU_FALLBACK") != "cpu" or self._on_gpu():
+            return False
+        from brand_study.ollama_lifecycle import query_gpus
+        gpus = query_gpus()
+        use_cpu = bool(gpus) and max(g.free_mb for g in gpus) < GPU_MIN_FREE_MB
+        placement = "cpu" if use_cpu else "gpu"
+        if placement != self.placement:
+            self.log(f"{self.name}: running on the {placement.upper()}"
+                     + (" (GPU busy; switches back once it has room)" if use_cpu else ""))
+            self.placement = placement
+        return use_cpu
 
     def read_digest(self) -> str:
         try:
@@ -294,6 +320,11 @@ class OllamaJudge:
         body = {"model": self.model, "stream": False, "format": OUTPUT_SCHEMA, "keep_alive": "30m",
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "options": {"temperature": 0, "seed": 0, "num_ctx": 16384, "num_predict": 4096}}
+        on_cpu = self._use_cpu()
+        if on_cpu:
+            body["options"]["num_gpu"] = 0  # no layers on the GPU
+            if os.environ.get("BRAND_STUDY_CPU_THREADS"):  # cap CPU load on a shared machine
+                body["options"]["num_thread"] = int(os.environ["BRAND_STUDY_CPU_THREADS"])
         transient_retried = False
         for _ in range(3):
             if self.think:
@@ -301,7 +332,8 @@ class OllamaJudge:
             else:
                 body.pop("think", None)
             try:
-                r = self.api.session.post(f"{self.api.base_url}/api/chat", json=body, timeout=(30, 900))
+                r = self.api.session.post(f"{self.api.base_url}/api/chat", json=body,
+                                          timeout=(30, CPU_READ_TIMEOUT if on_cpu else 900))
             except Exception as exc:
                 if not transient_retried:  # one paced retry, so a single timeout does not delete the model
                     transient_retried = True
@@ -630,10 +662,14 @@ class VoteStore:
 
 
 def pending_ids(judge: str, model: str, records: list[dict], store: VoteStore, *, retry_abstentions: bool = False,
-                digest: str | None = None, prompt_version: str = PROMPT_VERSION) -> list[str]:
+                digest: str | None = None, prompt_version: str = PROMPT_VERSION, new_only: bool = False) -> list[str]:
+    """Items this judge still has to vote on. `new_only` (llm-label --judge-new-only): an item with ANY earlier
+    vote from this judge (same model and prompt) is kept, even if its evidence changed since."""
     out = []
     for r in records:
         v = store.get(judge, model, prompt_version, r["item_id"], r["evidence_sha"])
+        if v is None and new_only:
+            v = store.latest_any(judge, model, prompt_version, r["item_id"])
         if v is None or (retry_abstentions and v.get("status") == "abstain") or \
                 (digest and v.get("model_digest") and v.get("model_digest") != digest):
             out.append(r["item_id"])
@@ -687,14 +723,14 @@ def run_batches(judge, batches: list[Batch], pending: set[str], store: VoteStore
 
 def run_judges(selected: list[dict], judge_names, store: VoteStore, *, batch_size: int, make_judge: Callable,
                ollama_context: Callable, runs, retry_abstentions: bool = False, rejudge_on_digest_change: bool = False,
-               log: Callable = print) -> dict:
+               new_only: bool = False, log: Callable = print) -> dict:
     """Judges run one after the other (gemma -> qwen -> claude); an Ollama model is pulled only if it has
     pending work and is deleted when its block closes, before the next one is pulled."""
     batches = make_batches(selected, batch_size)
     summary = {}
     for name in [j for j in config.LLM_JUDGE_ORDER if j in judge_names]:
         kind, model = config.LLM_JUDGES[name]
-        pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions)
+        pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions, new_only=new_only)
         if not pend and not (rejudge_on_digest_change and kind == "ollama"):
             log(f"{name} ({model}): nothing pending; skipped (no pull)")
             summary[name] = 0
@@ -706,7 +742,7 @@ def run_judges(selected: list[dict], judge_names, store: VoteStore, *, batch_siz
                 digest = judge.read_digest()
                 if rejudge_on_digest_change and digest:
                     pend = pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions,
-                                       digest=digest)
+                                       digest=digest, new_only=new_only)
                 summary[name] = run_batches(judge, batches, set(pend), store, runs, log)
         else:
             judge = make_judge(name)
@@ -741,12 +777,13 @@ class DryRunJudge:
 
 
 def dry_run_rows(selected: list[dict], judge_names, store: VoteStore, batch_size: int, *,
-                 retry_abstentions: bool = False, rejudge_on_digest_change: bool = False) -> list[DryRunJudge]:
+                 retry_abstentions: bool = False, rejudge_on_digest_change: bool = False,
+                 new_only: bool = False) -> list[DryRunJudge]:
     batches = make_batches(selected, batch_size)
     rows = []
     for name in [j for j in config.LLM_JUDGE_ORDER if j in judge_names]:
         kind, model = config.LLM_JUDGES[name]
-        pend = set(pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions))
+        pend = set(pending_ids(name, model, selected, store, retry_abstentions=retry_abstentions, new_only=new_only))
         row = DryRunJudge(name, model, kind, cached=len(selected) - len(pend), pending=len(pend))
         row.not_final = sum(1 for r in selected if r["item_id"] in pend and not r.get("hash_final", True))
         row.batches = sum(1 for b in batches if any(r["item_id"] in pend for _, r in b.entries))
