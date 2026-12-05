@@ -3,3 +3,6 @@ outputs/brand_study/
 # New packages only: some src/**/__pycache__ files are already tracked, so __pycache__/ is not ignored globally.
 brand_study/__pycache__/
 tests/**/__pycache__/
+outputs/geo_experiment/
+geo_experiment/__pycache__/
+tests/test_geo_experiment/__pycache__/

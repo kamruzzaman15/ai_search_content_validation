@@ -308,6 +308,38 @@ The full documentation is in [ai-search-content-copilot/README.md](ai-search-con
 
 ---
 
+## GEO Rewrite Experiment (Part 2)
+
+`ai-search-content-copilot/geo_experiment/` asks whether an agent rewrite helps a small business. It selects about 30 small/local
+businesses from Part 1 and compares three versions of each business's page, rendered with the same HTML template:
+
+| Version | What it is |
+|---|---|
+| **A** | The original page |
+| **B** | A one-prompt rewrite (Gemma 4 31B) |
+| **C** | The nine-step agent pipeline in local-business mode (Gemma 4 31B) |
+
+Each version is measured four ways:
+
+- **Mini search engine:** the page competes with the **real** Google top 10 and AI Overview sources that Part 1 recorded for each query. It is ranked by BM25, a dense embedding model and a cross-encoder. A calibration check reports how closely each ranker reproduces Google's real order.
+- **AI answer simulation:** Qwen 3.8 27B and Claude Opus 5.5 answer each query from the top 5 retrieved pages, with citations. The metrics follow the [GEO paper](https://arxiv.org/abs/2311.09735): whether the page is cited, whether the business is mentioned, and the position-adjusted word count.
+- **SEO audit:** Lighthouse-style checks written in Python, covering title, meta description, headings, link text, alt text, `LocalBusiness` JSON-LD, canonical and viewport.
+- **Fact check:** every claim in B and C is judged against the original page by Qwen and Claude. Invented contact details, prices and hours are highlighted.
+
+The report gives paired C−A, C−B and B−A differences across pages, with bootstrap 95% intervals, Wilcoxon tests and Holm correction.
+
+```bash
+cd ai-search-content-copilot
+python -m geo_experiment run-all --dry-run   # show the plan; every stage also has --limit
+python -m geo_experiment run-all --yes       # select → competitors → rewrite → render → rank → evaluate → report
+```
+
+A full run takes many hours. It uses one large Ollama model at a time (about 25 GB of VRAM, or the CPU, much slower), and the models are pulled and deleted as in Part 1.
+This is a **simulation**, not real Google ranking or AI Overview placement. It has no backlink, review or authority signals, the sample is small, and the judges are LLMs.
+The full documentation is in [ai-search-content-copilot/README.md](ai-search-content-copilot/README.md#part-2-geo-rewrite-experiment).
+
+---
+
 ## Agent Development Workflow
 
 [`agent_workflow/`](agent_workflow/README.md) runs the Claude Code and Codex CLIs as a build team:
@@ -322,7 +354,8 @@ Implementer ──▶ Code reviewer    (up to 5 rounds until approved)
 - When it hits a usage limit, it waits for the reset and continues.
 - It never commits.
 
-`brand_study` was built with this workflow. The task and the approved plan are in `agent_workflow/tasks/`.
+`brand_study` and `geo_experiment` were built with this workflow. The task briefs and approved plans are in `agent_workflow/tasks/`.
+An interrupted run continues with `--resume <run folder>`, and `agent_workflow/resume_all.sh` restarts unfinished Part 1/Part 2 jobs after a reboot.
 
 ```bash
 python3 agent_workflow/orchestrate.py --workdir ai-search-content-copilot
@@ -335,6 +368,8 @@ python3 agent_workflow/orchestrate.py --workdir ai-search-content-copilot
 ```
 agent_workflow/                       — Plan → review → implement → review orchestrator (Claude Code / Codex)
 │   ├── orchestrate.py
+│   ├── resume_all.sh                 — Restart unfinished Part 1 / Part 2 jobs after a reboot
+│   ├── roles.*.json                  — Role settings (tool, model, effort)
 │   └── tasks/                        — Task briefs and approved plans
 │
 ai-search-content-copilot/
@@ -365,14 +400,23 @@ ai-search-content-copilot/
 │   ├── ollama_lifecycle.py               — Pull → use → delete helper for Ollama models
 │   └── data/                             — Query set, brand rules, label overrides
 │
+├── geo_experiment/                   — Part 2: A/B/C GEO rewrite experiment (mini search engine, answer simulation, SEO audit, fact check)
+│   ├── select.py / competitors.py        — Pick small businesses from Part 1; fetch their real competitors
+│   ├── rewrite.py / render.py            — B (one prompt) and C (agent pipeline) rewrites; same HTML template for A/B/C
+│   ├── rank.py / geo.py                  — BM25, dense and cross-encoder ranking; Qwen/Claude answers and GEO metrics
+│   ├── seo.py / claims.py                — Python SEO audit; claim extraction and fact check
+│   └── analysis.py / report.py           — Paired comparisons, bootstrap CIs, Wilcoxon + Holm
+│
 ├── tests/test_brand_study/           — Offline tests with mocked SerpApi responses
+├── tests/test_geo_experiment/        — Offline tests for Part 2 (mocked models)
 │
 ├── evaluate.py                       — CLI: automated quality checks
 ├── evaluate_baseline.py              — CLI: one-shot vs agentic comparison
 │
 ├── outputs/
 │   ├── eval/                         — Saved markdown and audit files from CLI runs
-│   └── brand_study/                  — SerpApi cache and study results (not committed)
+│   ├── brand_study/                  — SerpApi cache and study results (not committed)
+│   └── geo_experiment/               — Part 2 snapshots, rewrites, rankings and report (not committed)
 │
 ├── .env                              — Model config (Ollama URL + model names) and SERPAPI_API_KEY
 ├── .env.example

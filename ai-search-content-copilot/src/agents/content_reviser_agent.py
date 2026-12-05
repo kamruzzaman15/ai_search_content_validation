@@ -8,7 +8,7 @@ present in the product facts JSON — it cannot invent new claims.
 from __future__ import annotations
 import os
 from src.llm_client import call_llm
-from src.schemas import ProductFacts, RevisionStrategy
+from src.schemas import ProductFacts, LocalBusinessFacts, RevisionStrategy
 
 
 SYSTEM_PROMPT = """\
@@ -69,12 +69,19 @@ def run(
     strategies: list[RevisionStrategy],
     model: str | None = None,
     token: str | None = None,
+    page_type: str = "product",
 ) -> str:
     if not strategies:
         return original_markdown
 
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(original_markdown, facts, strategies)
+    if page_type == "local_business":
+        prompt = ("Revise this local business page using only the evidenced facts below. "
+                  "Preserve headings and avoid invented hours, contact details, prices or services. "
+                  "Return markdown only.\nFacts:\n" + facts.model_dump_json(indent=2)
+                  + "\nStrategies:\n" + "\n".join(s.specific_instruction for s in strategies)
+                  + "\nPage:\n" + original_markdown)
     revised = call_llm(prompt, model=model, token=token, max_new_tokens=3000, temperature=0.2)
 
     # Ensure output starts with a heading

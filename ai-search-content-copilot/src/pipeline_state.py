@@ -10,6 +10,7 @@ import operator
 
 
 class GEOState(TypedDict):
+    page_type: str
     # ── Runtime config (set once at START) ──────────────────────────────
     url: str
     product_line_hint: str
@@ -23,6 +24,7 @@ class GEOState(TypedDict):
     # ── Layer 1 outputs (set once) ───────────────────────────────────────
     bundle: dict              # evidence bundle from webpage extractor
     facts_dict: dict          # ProductFacts serialized
+    research_fallback: bool  # local-business research used its parse fallback
     product_name: str
     markdown: str             # initial markdown draft
     audit_dict: dict          # ClaimAudit serialized

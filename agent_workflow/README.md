@@ -37,7 +37,13 @@ Thinking effort options:
 | codex | minimal, low, medium, high, xhigh |
 
 Other options: `--max-plan-rounds`, `--max-code-rounds`, `--timeout` (seconds per call, default 3600),
-`--claude-impl-permission` (`auto` by default), and `--yes` to skip confirmations.
+`--claude-impl-permission` (`auto` by default), `--yes` to skip confirmations, `--plan-file` to implement an
+already-approved plan without the planning loop, and `--resume <run folder>` to continue an interrupted run (finished
+steps are reused from their saved outputs).
+
+`roles.part2.json` holds the role settings used to build Part 2. `resume_all.sh` restarts whatever is unfinished after
+a reboot (Part 1 collection/labeling/analysis and the Part 2 build runs), using marker files so finished stages are
+skipped. Run it by hand, or from cron `@reboot`.
 
 ## Output
 

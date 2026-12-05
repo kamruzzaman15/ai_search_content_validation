@@ -1,7 +1,7 @@
 from __future__ import annotations
 import os
 from src.llm_client import call_llm
-from src.schemas import ProductFacts
+from src.schemas import ProductFacts, LocalBusinessFacts
 
 
 SYSTEM_PROMPT = """\
@@ -46,9 +46,14 @@ MARKDOWN:
 """
 
 
-def run(facts: ProductFacts, model: str | None = None, token: str | None = None) -> str:
+def run(facts: ProductFacts | LocalBusinessFacts, model: str | None = None, token: str | None = None,
+        page_type: str = "product") -> str:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(facts)
+    if page_type == "local_business":
+        prompt = ("Write a factual public page for this local business. Use only facts with evidence. "
+                  "Use H1 for the name and H2 sections for offerings, location, hours and amenities. "
+                  "Do not invent missing details. Return only markdown.\n" + facts.model_dump_json(indent=2))
     markdown = call_llm(prompt, model=model, token=token, max_new_tokens=2048, temperature=0.3)
 
     # Ensure the output starts with the product name heading

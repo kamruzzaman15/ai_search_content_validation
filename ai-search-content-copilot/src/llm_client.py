@@ -3,6 +3,25 @@ import json
 import os
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_CALL_CACHE = ContextVar("call_cache", default=None)
+
+
+class OllamaModelGone(RuntimeError):
+    pass
+
+
+@contextmanager
+def use_call_cache(path):
+    """Cache successful pipeline calls, including Ollama response metadata."""
+    from geo_experiment.store import JsonlStore
+    token = _CALL_CACHE.set(JsonlStore(path))
+    try:
+        yield
+    finally:
+        _CALL_CACHE.reset(token)
 
 
 def _is_ollama_model(model: str) -> bool:
@@ -15,9 +34,7 @@ def _call_ollama(prompt: str, model: str, max_new_tokens: int, temperature: floa
     # Use the native /api/chat endpoint so we can pass think:false.
     # Qwen3 and other reasoning models consume tokens on internal thinking before
     # writing the answer; disabling it gives faster, more predictable structured output.
-    resp = _req.post(
-        f"{base}/api/chat",
-        json={
+    payload = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "think": False,
@@ -26,11 +43,38 @@ def _call_ollama(prompt: str, model: str, max_new_tokens: int, temperature: floa
                 "num_predict": max_new_tokens,
                 "temperature": temperature,
             },
-        },
-        timeout=300,
+        }
+    if os.environ.get("OLLAMA_NUM_CTX"):
+        payload["options"]["num_ctx"] = int(os.environ["OLLAMA_NUM_CTX"])
+    if os.environ.get("OLLAMA_SEED"):
+        payload["options"]["seed"] = int(os.environ["OLLAMA_SEED"])
+    if os.environ.get("OLLAMA_KEEP_ALIVE"):
+        payload["keep_alive"] = os.environ["OLLAMA_KEEP_ALIVE"]
+    cache = _CALL_CACHE.get()
+    if cache is not None:
+        from geo_experiment.hashing import canon_sha
+        request_key = canon_sha(payload)
+    resp = _req.post(
+        f"{base}/api/chat",
+        json=payload,
+        timeout=int(os.environ.get("LLM_TIMEOUT_S", "300")),
     )
+    if resp.status_code == 400 and "think" in resp.text.lower():
+        payload.pop("think", None)
+        resp = _req.post(
+            f"{base}/api/chat",
+            json=payload,
+            timeout=int(os.environ.get("LLM_TIMEOUT_S", "300")),
+        )
+    if resp.status_code == 404:
+        raise OllamaModelGone(model)
     resp.raise_for_status()
-    return resp.json()["message"]["content"].strip()
+    data = resp.json()
+    text = data["message"]["content"].strip()
+    if cache is not None:
+        cache.append({"key": request_key, "status": "ok", "response": text,
+                      "meta": {k: data.get(k) for k in ("done_reason", "prompt_eval_count", "eval_count")}})
+    return text
 
 
 def _call_huggingface(prompt: str, model: str, token: str, max_new_tokens: int, temperature: float) -> str:
@@ -56,6 +100,22 @@ def call_llm(
     model = model or os.environ.get("GENERATOR_MODEL", "gemma:latest")
     tok = token or os.environ.get("HF_TOKEN", "")
 
+    cache = _CALL_CACHE.get()
+    if cache is not None and _is_ollama_model(model):
+        from geo_experiment.hashing import canon_sha
+        payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
+                   "think": False, "stream": False,
+                   "options": {"num_predict": max_new_tokens, "temperature": temperature}}
+        if os.environ.get("OLLAMA_NUM_CTX"):
+            payload["options"]["num_ctx"] = int(os.environ["OLLAMA_NUM_CTX"])
+        if os.environ.get("OLLAMA_SEED"):
+            payload["options"]["seed"] = int(os.environ["OLLAMA_SEED"])
+        if os.environ.get("OLLAMA_KEEP_ALIVE"):
+            payload["keep_alive"] = os.environ["OLLAMA_KEEP_ALIVE"]
+        old = cache.effective(canon_sha(payload))
+        if old and old.get("status") == "ok":
+            return old["response"]
+
     for attempt in range(retries):
         try:
             if _is_ollama_model(model):
@@ -63,6 +123,8 @@ def call_llm(
             else:
                 return _call_huggingface(prompt, model, tok, max_new_tokens, temperature)
         except Exception as exc:
+            if isinstance(exc, OllamaModelGone):
+                raise
             if attempt < retries - 1:
                 time.sleep(2 ** attempt)
             else:
