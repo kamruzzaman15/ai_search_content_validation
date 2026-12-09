@@ -67,6 +67,21 @@ def unload_and_confirm(api, tag, timeout=60, sleep=time.sleep):
         sleep(min(2, max(0, deadline - time.monotonic())))
 
 
+def release_torch_cuda():
+    """Free cached CUDA memory. Clears the cuBLAS workspace (about 8 MB) that stays allocated after the
+    encoders are deleted; without this, the next residency gate sees memory_allocated() > 0."""
+    try:
+        import torch
+    except ImportError:
+        return
+    if not torch.cuda.is_available():
+        return
+    clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+    if clear:
+        clear()
+    torch.cuda.empty_cache()
+
+
 def residency_gate(next_stage, using=None, api=None, allow_concurrent=False, output_dir=None):
     if part1_lock_live() and not allow_concurrent:
         raise ResidencyBlocked("Part 1 Ollama lock is live")
@@ -75,6 +90,7 @@ def residency_gate(next_stage, using=None, api=None, allow_concurrent=False, out
     from geo_experiment.rank import ACTIVE_ENCODERS
     if ACTIVE_ENCODERS:
         raise ResidencyBlocked(f"encoders still loaded: {sorted(ACTIVE_ENCODERS)}")
+    release_torch_cuda()
     try:
         import torch
         if torch.cuda.is_available() and torch.cuda.memory_allocated() > 0:

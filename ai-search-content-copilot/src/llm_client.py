@@ -54,6 +54,10 @@ def _call_ollama(prompt: str, model: str, max_new_tokens: int, temperature: floa
     if cache is not None:
         from geo_experiment.hashing import canon_sha
         request_key = canon_sha(payload)
+    if os.environ.get("OLLAMA_NUM_BATCH"):
+        # Smaller prompt batches lower peak GPU power on a shared card; set after the cache key so cached
+        # results stay valid.
+        payload["options"]["num_batch"] = int(os.environ["OLLAMA_NUM_BATCH"])
     resp = _req.post(
         f"{base}/api/chat",
         json=payload,

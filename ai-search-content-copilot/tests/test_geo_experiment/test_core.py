@@ -113,3 +113,29 @@ def test_triple_intersection_adds_up():
     cells = {expected[0]: {v: {"status": "ok", "value": x} for v, x in (("A", 1), ("B", 2), ("C", 5))}}
     result = triple_intersection(cells, "value", expected)
     assert result["C-A"]["difference"] == result["C-B"]["difference"] + result["B-A"]["difference"]
+
+
+def test_ollama_num_batch_env_is_sent_but_not_hashed(monkeypatch):
+    from geo_experiment import llm
+    sent = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"message": {"content": "ok"}, "done_reason": "stop"}
+
+    class Session:
+        def post(self, url, json, timeout):
+            sent.append(json)
+            return Resp()
+
+    options = {"temperature": 0}
+    monkeypatch.setenv("OLLAMA_NUM_BATCH", "128")
+    llm.ollama_send("m", [{"role": "user", "content": "hi"}], options, session=Session())
+    assert sent[0]["options"]["num_batch"] == 128 and "num_batch" not in options
+    monkeypatch.delenv("OLLAMA_NUM_BATCH")
+    llm.ollama_send("m", [{"role": "user", "content": "hi"}], options, session=Session())
+    assert "num_batch" not in sent[1]["options"]

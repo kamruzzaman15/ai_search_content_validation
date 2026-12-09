@@ -293,12 +293,7 @@ def do_rank(args):
             ACTIVE_ENCODERS.discard(ranker)
             del model
             gc.collect()
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
+            models.release_torch_cuda()
     return {"processed": processed}
 
 

@@ -29,13 +29,8 @@ def chunks(text, size=256, overlap=64):
 
 
 def bm25_scores(query, documents):
-    try:
-        from rank_bm25 import BM25Okapi
-    except ImportError:
-        BM25Okapi = None
-    if BM25Okapi is not None:
-        tokens = [tokenize(d) or [""] for d in documents]
-        return list(map(float, BM25Okapi(tokens).get_scores(tokenize(query))))
+    # Lucene-style BM25 (k1=1.5, b=0.75, IDF log(1 + ...)). Not rank_bm25's BM25Okapi: its IDF is zero or
+    # negative for a term in half or more of the documents, which is common in pools of about ten pages.
     from collections import Counter
     corpus = [tokenize(d) for d in documents]
     n = len(corpus)

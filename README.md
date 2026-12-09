@@ -336,6 +336,27 @@ python -m geo_experiment run-all --yes       # select → competitors → rewrit
 
 A full run takes many hours. It uses one large Ollama model at a time (about 25 GB of VRAM, or the CPU, much slower), and the models are pulled and deleted as in Part 1.
 This is a **simulation**, not real Google ranking or AI Overview placement. It has no backlink, review or authority signals, the sample is small, and the judges are LLMs.
+### Results (30 pages, run finished 2026-12-09)
+
+The rewrites **raised SEO audit scores but lowered visibility in the simulated AI answers.** The agent pipeline (C) did worst.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 59% | 45% |
+| Business mentioned in the answer | **50%** | 36% | 28% |
+| In the cross-encoder top 3 | **43%** | 28% | 18% |
+| SEO content score vs A | — | **+10** | **+15** |
+| Median visible words | **859** | 301 | 188 |
+
+- **C vs A:** citation rate is 29 points lower (95% CI −45 to −13, Holm p = 0.036) and cross-encoder reciprocal rank is lower (Holm p = 0.002). The SEO content score is 15 points higher (Holm p < 0.001).
+- **C vs B:** C is not significantly different on citation (Holm p = 0.19). Its SEO content score is 5 points higher (Holm p = 0.033).
+- **Likely cause:** the rewrites kept about a quarter to a third of the original text and lost detail that retrieval and answers depend on. This is a reading of the word counts, not a tested cause.
+- **Fact check:** both rewrites added claims the original did not support. The check flagged 15 possibly invented hard facts in B and 14 in C (hours, prices, years of experience), and 72 unsupported or disputed claims overall. C had slightly fewer rejected claims than B, which is not significant.
+- **Coverage:** 918 answers (459 Qwen, 459 Claude); 2 Qwen answers were truncated twice and excluded.
+- **Caveat:** the rankers match Google's real organic order poorly on these pools (mean Spearman −0.09 to 0.06), so rank differences are rough.
+
+The full tables are in `outputs/geo_experiment/report.md`. That folder is not committed.
+
 The full documentation is in [ai-search-content-copilot/README.md](ai-search-content-copilot/README.md#part-2-geo-rewrite-experiment).
 
 ---

@@ -66,15 +66,18 @@ def ollama_send(model, messages, options, schema=None, session=None):
     session = session or requests
     base = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     payload = {"model": model, "messages": messages, "stream": False, "think": False,
-               "options": options, "keep_alive": "30m"}
+               "options": dict(options), "keep_alive": "30m"}
+    if os.environ.get("OLLAMA_NUM_BATCH"):
+        # Smaller prompt batches lower peak GPU power on a shared card. Not part of the request hash.
+        payload["options"]["num_batch"] = int(os.environ["OLLAMA_NUM_BATCH"])
     if schema:
         payload["format"] = schema
-    response = session.post(base + "/api/chat", json=payload, timeout=900)
+    response = session.post(base + "/api/chat", json=payload, timeout=int(os.environ.get("OLLAMA_READ_TIMEOUT_S", "900")))
     if response.status_code == 404:
         raise ModelGone(model)
     if response.status_code == 400 and "think" in response.text.lower():
         payload.pop("think")
-        response = session.post(base + "/api/chat", json=payload, timeout=900)
+        response = session.post(base + "/api/chat", json=payload, timeout=int(os.environ.get("OLLAMA_READ_TIMEOUT_S", "900")))
     response.raise_for_status()
     data = response.json()
     return data.get("message", {}).get("content", ""), {k: data.get(k) for k in ("done_reason", "prompt_eval_count", "eval_count")}

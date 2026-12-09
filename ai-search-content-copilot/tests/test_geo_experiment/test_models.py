@@ -100,3 +100,15 @@ def test_residency_gate_blocks_unconfirmed_unload(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "unload_and_confirm", lambda *_: False)
     with pytest.raises(models.ResidencyBlocked):
         models.residency_gate("rank", api=api, output_dir=tmp_path)
+
+
+def test_release_torch_cuda_clears_cublas_workspace(monkeypatch):
+    # The cuBLAS workspace stays allocated after encoders are deleted and used to trip the evaluate gate.
+    import sys, types
+    calls = []
+    fake = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=lambda: calls.append("empty")),
+        _C=types.SimpleNamespace(_cuda_clearCublasWorkspaces=lambda: calls.append("cublas")))
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    models.release_torch_cuda()
+    assert calls == ["cublas", "empty"]
