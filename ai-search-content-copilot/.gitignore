@@ -8,3 +8,5 @@ outputs/geo_experiment_preserve/*
 !outputs/geo_experiment_preserve/report.md
 outputs/geo_experiment_additive/*
 !outputs/geo_experiment_additive/report.md
+# Copilot run logs (e.g. Claude CLI usage-limit waits).
+outputs/copilot/

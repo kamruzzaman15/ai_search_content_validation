@@ -131,7 +131,7 @@ Product URL
 | `qwen2.5:latest` | Generator / Writer / Analyzer | Strong instruction following; handles all production and analysis steps |
 | `llama3.1:8b-instruct-q4_K_M` | Independent Reviewer | Different model for claim auditing prevents self-confirmation bias |
 
-Both run locally via **Ollama** with `think: false` passed through the native `/api/chat` endpoint for fast, deterministic structured output. A Hugging Face Inference API backend is also supported.
+Both run locally via **Ollama** with `think: false` passed through the native `/api/chat` endpoint for fast, deterministic structured output. A Hugging Face Inference API backend is also supported. A **Claude API** backend (any `claude-*` model ID, default `claude-opus-5-6`) runs the same pipeline with no GPU, and a **Claude CLI** backend (`cli:` prefix) runs it through the local Claude Code CLI.
 
 ---
 
@@ -530,6 +530,7 @@ OLLAMA_BASE_URL=http://localhost:11434
 GENERATOR_MODEL=qwen2.5:latest
 REVIEWER_MODEL=llama3.1:8b-instruct-q4_K_M
 HF_TOKEN=          # only needed for Hugging Face backend
+ANTHROPIC_API_KEY= # only needed for the Claude API backend (or use `ant auth login`)
 SERPAPI_API_KEY=   # only needed for the brand visibility study
 ```
 
@@ -540,6 +541,29 @@ python3 -m streamlit run app/streamlit_app.py --server.port 8501 --server.headle
 ```
 
 Open **http://localhost:8501** in your browser.
+
+### Claude API backend (no GPU)
+
+Choose **Claude API** under *Model Backend* in the sidebar, or set a `claude-*` model in `.env`:
+
+```bash
+GENERATOR_MODEL=claude-opus-5-6
+REVIEWER_MODEL=claude-opus-5-6
+ANTHROPIC_API_KEY=   # or: ant auth login, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+- Calls go through the official `anthropic` SDK (`src/llm_client.py`). Any model ID starting with `claude-` is routed there; other IDs keep the Ollama / Hugging Face routing.
+- Current Claude models always think and reject `temperature`, so the agents' temperature is not sent. `max_tokens` is the agent's limit plus `CLAUDE_THINKING_HEADROOM` (default 8000) for thinking. `CLAUDE_EFFORT` sets the effort level (default `medium`).
+- Safety refusals use the server-side fallback (`fallbacks="default"`) on models that support it. A refusal that remains, or a `max_tokens` stop, raises an error instead of returning partial text.
+- Claude Opus 5.6 requires 30-day data retention on the Anthropic organization; use `claude-opus-5-5` under zero data retention.
+
+### Claude CLI backend (local, uses your Claude login)
+
+Choose **Claude CLI (local)** in the sidebar, or prefix the model with `cli:` in `.env` (`GENERATOR_MODEL=cli:claude-opus-5-6`). Each call runs `claude -p` through the same `ClaudeJudge` wrapper the brand study uses: all tools off, an empty working directory outside the repo, and automatic waits when the subscription's usage limit is hit (logged to `outputs/copilot/claude_cli_usage_limits.log`). `CLAUDE_EFFORT` applies here too.
+
+- **Setup:** run `claude` once and log in with `/login`. The binary is found on `PATH`, at `CLAUDE_BIN`, or in the VS Code extension folder.
+- **Speed:** about 2 s for a trivial prompt and about 10 s for one research-agent call on a real page, since every call starts a CLI process.
+- **Local use only.** It runs under your personal Claude login, so it is for development and experiments on your own machine, not for a deployed app that serves other people. Use the Claude API backend for that.
 
 > **Remote server via VSCode:** forward port 8501 in the Ports tab, then open http://localhost:8501 locally.
 
