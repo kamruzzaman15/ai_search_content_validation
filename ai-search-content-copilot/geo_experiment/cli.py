@@ -39,13 +39,14 @@ def _make_llm_call(out, model_name, send, model_tag):
     from geo_experiment.hashing import request_sha, call_key
     calls = LLMCallStore(out / "llm_calls" / f"{model_name}.jsonl")
     def call(messages, prompt_version, sample_id="s0", reserve=1024, seed=0):
-        options = {"temperature": 0, "num_predict": reserve, "num_ctx": config.QWEN_NUM_CTX}
+        num_ctx = config.REWRITE_NUM_CTX if model_name == "gemma" else config.QWEN_NUM_CTX
+        options = {"temperature": 0, "num_predict": reserve, "num_ctx": num_ctx}
         if model_name != "claude":
             options["seed"] = seed
         schema = {"type": "object"} if prompt_version.startswith(("rewrite_b", "claims_")) else None
         call.last_key = call_key(request_sha(model_tag, messages, options, schema, prompt_version), sample_id)
         row = calls.call(model_tag, messages, options, schema, prompt_version, sample_id, send,
-                         RequestBudget(config.CLAUDE_INPUT_LIMIT if model_name == "claude" else config.QWEN_NUM_CTX))
+                         RequestBudget(config.CLAUDE_INPUT_LIMIT if model_name == "claude" else num_ctx))
         return row["raw"]
     return call, calls
 
@@ -75,7 +76,7 @@ def do_rewrite(args):
     from geo_experiment.llm import ollama_send, ModelGone, OutputTruncated
     from src.llm_client import OllamaModelGone
     from geo_experiment.page import parse_original, ORIGINAL_PARSER_VERSION
-    from geo_experiment.rewrite import rewrite_b, rewrite_c
+    from geo_experiment.rewrite import rewrite_b, rewrite_c, rewrite_additive
     out = _out(args)
     _, manifest = _manifest(args)
     pages = _pages(manifest, args)
@@ -97,10 +98,21 @@ def do_rewrite(args):
     if not pending:
         return {"pending": any((read_json(_version_path(out, p, v)) or {}).get("status") == "error"
                                for p in pages for v in variants)}
-    models.residency_gate("rewrite", using=config.GEMMA, allow_concurrent=args.allow_concurrent_ollama,
-                          output_dir=out)
+    additive = config.REWRITE_MODE == "additive"
+    # Additive C uses Claude only; skip the Gemma pull when no B rewrite is pending.
+    needs_gemma = not additive or any(v == "B" for _, v in pending)
+    if needs_gemma:
+        models.residency_gate("rewrite", using=config.GEMMA, allow_concurrent=args.allow_concurrent_ollama,
+                              output_dir=out)
     call, _ = _make_llm_call(out, "gemma", ollama_send, config.GEMMA)
-    with models.model_session(config.GEMMA, output_dir=out):
+    claude_call = None
+    if additive and "C" in variants:
+        from geo_experiment.llm import claude_send, make_claude
+        judge = make_claude(out)
+        claude_call, _ = _make_llm_call(out, "claude", lambda model, messages, options, schema:
+                                        claude_send(judge, model, messages, options, schema), config.CLAUDE)
+    from contextlib import nullcontext
+    with models.model_session(config.GEMMA, output_dir=out) if needs_gemma else nullcontext():
         for page in pages:
             folder = out / "snapshots" / page["page_id"]
             html = (folder / "page.html").read_text(encoding="utf-8")
@@ -115,7 +127,11 @@ def do_rewrite(args):
                 if variant not in variants or not needs_rewrite(page, variant):
                     continue
                 try:
-                    if variant == "B":
+                    if additive:
+                        result, detail = rewrite_additive(bundle, base, call if variant == "B" else claude_call)
+                        (base_path.parent / f"{variant}_raw.txt").write_text(detail.pop("raw"), encoding="utf-8")
+                        atomic_write_json(base_path.parent / f"{variant}_additive.json", detail)
+                    elif variant == "B":
                         result, raw = rewrite_b(bundle, base, call)
                         (base_path.parent / "B_raw.txt").write_text(raw, encoding="utf-8")
                         detail = {}

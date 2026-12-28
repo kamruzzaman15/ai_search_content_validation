@@ -62,6 +62,13 @@ def _facts_model(state: GEOState):
 # Layer 1 nodes
 # ---------------------------------------------------------------------------
 
+def _source_text(state) -> str | None:
+    """Original page text for content-preserving local-business rewrites; None keeps the default behaviour."""
+    if not state.get("preserve_content") or state.get("page_type") != "local_business":
+        return None
+    return product_research_agent.evidence_text(state.get("bundle") or {}, full=True)
+
+
 def extract_webpage(state: GEOState) -> dict:
     if state.get("bundle"):
         # LangGraph requires a state write from a node. Re-emit the supplied
@@ -78,6 +85,7 @@ def research_product(state: GEOState) -> dict:
         model=_model(state),
         token=_token(state),
         page_type=state.get("page_type", "product"),
+        full_evidence=bool(state.get("preserve_content")),
     )
     fallback = state.get("page_type") == "local_business" and "Agent failed to parse structured output." in facts.missing_information
     result = {"facts_dict": facts.model_dump(), "product_name": facts.product_name or "Unknown"}
@@ -89,7 +97,8 @@ def research_product(state: GEOState) -> dict:
 def write_markdown(state: GEOState) -> dict:
     facts = _facts_model(state).model_validate(state["facts_dict"])
     md = markdown_writer_agent.run(facts, model=_model(state), token=_token(state),
-                                   page_type=state.get("page_type", "product"))
+                                   page_type=state.get("page_type", "product"),
+                                   source_text=_source_text(state))
     return {"markdown": md}
 
 
@@ -204,6 +213,7 @@ def revise_content(state: GEOState) -> dict:
         model=_model(state),
         token=_token(state),
         page_type=state.get("page_type", "product"),
+        source_text=_source_text(state),
     )
     return {
         "revised_markdown": revised,

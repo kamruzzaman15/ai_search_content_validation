@@ -2,13 +2,25 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 from geo_experiment.analysis import analyse
+from geo_experiment import config
+
+
+DESIGN_TEXT = {
+    "compact": "A is the original page; B is one Gemma prompt; C is the existing agent pipeline in local-business mode.",
+    "preserve": ("A is the original page; B is one Gemma prompt and C is the agent pipeline, both given the full page "
+                 "and told to keep its facts and length (preserve mode)."),
+    "additive": ("A is the original page; B and C keep A verbatim and add a lead summary, key facts, an FAQ and "
+                 "metadata from one prompt, written by Gemma 4 31B (B) and Claude Opus 5.5 (C). Added sentences with "
+                 "numbers not on the original page are dropped. Claude also answers and judges, so check the "
+                 "per-model splits for self-preference."),
+}
 
 
 def render_report(out, manifest, **options):
     data, summaries, pairs = analyse(out, manifest, **options)
     out = Path(out)
     lines = ["# Part 2: GEO rewrite experiment", "", f"Selected pages: {len(manifest['pages'])}.",
-             "", "## Design", "", "A is the original page; B is one Gemma prompt; C is the existing agent pipeline in local-business mode. All versions use one neutral HTML template. Competitors are frozen Part 1 organic and AI Overview pages. No page was published.",
+             "", "## Design", "", DESIGN_TEXT.get(config.REWRITE_MODE, DESIGN_TEXT["compact"]) + " All versions use one neutral HTML template. Competitors are frozen Part 1 organic and AI Overview pages. No page was published.",
              "", "## Paired results", "", "Differences are X−Y. Each contrast uses only cells valid for both versions. Coverage divides matched cells by expected cells. Query repeats are averaged before queries; Qwen and Claude receive equal weight.",
              "", "| Metric | Contrast | Eligible pages | Mean difference | 95% CI | Wilcoxon p | Holm p |", "|---|---|---:|---:|---:|---:|---:|"]
     for row in summaries:

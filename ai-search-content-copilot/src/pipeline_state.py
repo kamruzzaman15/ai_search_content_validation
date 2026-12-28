@@ -20,6 +20,7 @@ class GEOState(TypedDict):
     max_iterations: int       # hard stop on revision cycles
     coverage_threshold: float # stop early if avg score reaches this
     min_improvement: float    # stop if last cycle gained less than this
+    preserve_content: bool    # local business: full evidence, keep the original page's facts and length
 
     # ── Layer 1 outputs (set once) ───────────────────────────────────────
     bundle: dict              # evidence bundle from webpage extractor

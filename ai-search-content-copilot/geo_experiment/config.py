@@ -5,6 +5,13 @@ from brand_study.config import LLM_JUDGES
 
 OUTPUT_DIR = Path(os.environ.get("GEO_EXPERIMENT_OUTPUT_DIR", Path(__file__).resolve().parents[1] / "outputs" / "geo_experiment"))
 GEMMA = os.environ.get("GEO_REWRITER_MODEL", "gemma4:31b")
+# "compact" (first run): rewriters see a capped page excerpt. "preserve" (follow-up): they see the full page
+# and must keep its facts and roughly its length. "additive": the original page is kept verbatim and the model only
+# writes a lead summary, key facts and an FAQ around it; B uses Gemma and C uses Claude with the same prompt.
+# Use a separate GEO_EXPERIMENT_OUTPUT_DIR for each mode.
+REWRITE_MODE = os.environ.get("GEO_REWRITE_MODE", "compact")
+# Gemma context for rewrites. Preserve mode sends the whole page and asks for a long answer, so it needs more.
+REWRITE_NUM_CTX = int(os.environ.get("GEO_REWRITE_NUM_CTX", 24576 if REWRITE_MODE == "preserve" else 16384))
 QWEN = LLM_JUDGES["qwen"][1]
 CLAUDE = LLM_JUDGES["claude"][1]
 SEED = 20261112

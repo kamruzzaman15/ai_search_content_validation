@@ -357,6 +357,45 @@ The rewrites **raised SEO audit scores but lowered visibility in the simulated A
 
 The full tables are in `outputs/geo_experiment/report.md`. That folder is not committed.
 
+### Follow-up: content-preserving rewrites (run finished 2026-12-10)
+
+In the first run, both rewriters worked from a page excerpt: at most 30 paragraphs, 50 bullets and 3,000 characters of text. That cut 17 of the 30 pages. C's writer also rebuilt the page from extracted facts alone. The follow-up asks whether rewrites still lose visibility when they keep the whole page. It runs the same 30 pages, competitors and version A with `GEO_REWRITE_MODE=preserve`:
+
+- B and C receive the whole page.
+- The prompts require keeping every fact and at least the original word count, and they add a summary and an FAQ from page facts.
+- C's writer and reviser also see the original page text.
+- Gemma's context is 24,576 tokens (`GEO_REWRITE_NUM_CTX`).
+
+Results go to `outputs/geo_experiment_preserve/`. The default mode (`compact`) reproduces the first run.
+
+**Results.** Keeping the whole page removed most of the visibility loss, but neither rewrite beat the original, and both added more unsupported facts.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 70% | 67% |
+| Business mentioned in the answer | **50%** | 42% | 47% |
+| In the cross-encoder top 3 | **43%** | 34% | 29% |
+| SEO content score vs A | — | +6 | **+15** |
+| Length vs A (median visible words) | 1.0× | 0.9× | 1.2× |
+
+- **Visibility:** no citation, mention or rank difference is significant (all Holm p = 1.0). C vs A citation is 7 points lower (95% CI −19 to +4), against 29 points lower in the first run, where B and C kept about 0.3× and 0.2× of A's words.
+- **SEO:** C's content score is 15 points above A and 9 above B (both Holm p < 0.001). B vs A is +6 (Holm p = 0.12).
+- **Fact check:** possibly invented hard facts rose to 41 in B and 57 in C (15 and 14 in the first run). The judges rejected 26 claims in B and 58 in C. Longer rewrites gave the models more room to add details the page does not state.
+- **Coverage and caveat:** 918 answers (459 Qwen, 459 Claude). Ranker calibration against Google's organic order is still poor (mean Spearman −0.09 to 0.06).
+
+The full tables are in `outputs/geo_experiment_preserve/report.md`, which is committed; the rest of that folder is not.
+
+### Second follow-up: additive rewrites (incomplete)
+
+`GEO_REWRITE_MODE=additive` keeps page A verbatim and only adds a lead summary, up to 8 key facts, an FAQ and metadata, all from one prompt. B is written by Gemma 4 31B and C by Claude with the same prompt, so this variant compares models, not the agent pipeline. A fact gate drops any added sentence whose numbers (prices, phones, hours, years) do not appear on the original page, and JSON-LD keeps only values found on the page. Because Claude also answers and judges, read the per-model splits for self-preference.
+
+The run started on 2026-12-21 in `outputs/geo_experiment_additive/`. Rewrite, render and rank finished (55 versions, 276 rankings), but the evaluate stage stopped after 480 answer calls, so there are **no results yet**. Re-running the same command resumes from the cache:
+
+```bash
+GEO_EXPERIMENT_OUTPUT_DIR=outputs/geo_experiment_additive GEO_REWRITE_MODE=additive \
+    python -m geo_experiment run-all --yes --accept-fallback
+```
+
 The full documentation is in [ai-search-content-copilot/README.md](ai-search-content-copilot/README.md#part-2-geo-rewrite-experiment).
 
 ---

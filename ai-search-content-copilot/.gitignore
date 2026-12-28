@@ -6,3 +6,7 @@ tests/**/__pycache__/
 outputs/geo_experiment/
 geo_experiment/__pycache__/
 tests/test_geo_experiment/__pycache__/
+# Part 2 follow-up runs: raw outputs stay local; only the preserve report is committed.
+outputs/geo_experiment_preserve/*
+!outputs/geo_experiment_preserve/report.md
+outputs/geo_experiment_additive/

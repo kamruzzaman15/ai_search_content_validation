@@ -70,19 +70,30 @@ def run(
     model: str | None = None,
     token: str | None = None,
     page_type: str = "product",
+    source_text: str | None = None,
 ) -> str:
     if not strategies:
         return original_markdown
 
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(original_markdown, facts, strategies)
-    if page_type == "local_business":
+    max_new_tokens = 3000
+    if page_type == "local_business" and source_text:
+        # The original page replaces the facts JSON here: it holds the same facts and keeps the prompt in context.
+        prompt = ("Revise this local business page using only facts from the original page below. Apply the "
+                  "strategies, but do not shorten the page or drop any service, product, price, hour, contact "
+                  "detail or description it already has, and restore any original-page detail it is missing. "
+                  "Avoid invented hours, contact details, prices or services. Return markdown only."
+                  + "\nStrategies:\n" + "\n".join(s.specific_instruction for s in strategies)
+                  + "\nOriginal page:\n" + source_text + "\nPage to revise:\n" + original_markdown)
+        max_new_tokens = 8192
+    elif page_type == "local_business":
         prompt = ("Revise this local business page using only the evidenced facts below. "
                   "Preserve headings and avoid invented hours, contact details, prices or services. "
                   "Return markdown only.\nFacts:\n" + facts.model_dump_json(indent=2)
                   + "\nStrategies:\n" + "\n".join(s.specific_instruction for s in strategies)
                   + "\nPage:\n" + original_markdown)
-    revised = call_llm(prompt, model=model, token=token, max_new_tokens=3000, temperature=0.2)
+    revised = call_llm(prompt, model=model, token=token, max_new_tokens=max_new_tokens, temperature=0.2)
 
     # Ensure output starts with a heading
     if not revised.strip().startswith("#"):

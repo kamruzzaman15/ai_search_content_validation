@@ -47,14 +47,25 @@ MARKDOWN:
 
 
 def run(facts: ProductFacts | LocalBusinessFacts, model: str | None = None, token: str | None = None,
-        page_type: str = "product") -> str:
+        page_type: str = "product", source_text: str | None = None) -> str:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(facts)
-    if page_type == "local_business":
+    max_new_tokens = 2048
+    if page_type == "local_business" and source_text:
+        n_words = len(source_text.split())
+        prompt = ("Rewrite this local business page as a well-structured public page. Keep every fact on the "
+                  "original page: each service, product, menu item, price, staff member, location, hour, policy "
+                  "and description. Do not summarize or drop details. Use H1 for the name, a short summary, "
+                  "descriptive H2 sections, and an FAQ answered only from page facts. Do not invent missing details. "
+                  f"The original page has about {n_words} words; the rewrite should have at least that many. "
+                  "Return only markdown.\nExtracted facts:\n" + facts.model_dump_json(indent=2)
+                  + "\nOriginal page:\n" + source_text)
+        max_new_tokens = 8192
+    elif page_type == "local_business":
         prompt = ("Write a factual public page for this local business. Use only facts with evidence. "
                   "Use H1 for the name and H2 sections for offerings, location, hours and amenities. "
                   "Do not invent missing details. Return only markdown.\n" + facts.model_dump_json(indent=2))
-    markdown = call_llm(prompt, model=model, token=token, max_new_tokens=2048, temperature=0.3)
+    markdown = call_llm(prompt, model=model, token=token, max_new_tokens=max_new_tokens, temperature=0.3)
 
     # Ensure the output starts with the product name heading
     if not markdown.strip().startswith("#"):

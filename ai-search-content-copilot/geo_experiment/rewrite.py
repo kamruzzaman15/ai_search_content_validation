@@ -1,12 +1,13 @@
 from __future__ import annotations
 import json
+import re
 import os
 from contextlib import contextmanager
 from pathlib import Path
 from src.llm_client import use_call_cache
 from src.llm_client import parse_json_response
 from src.agents.fallback_tracking import capture_fallbacks
-from geo_experiment.page import from_markdown
+from geo_experiment.page import from_markdown, page_text
 from geo_experiment.render import build_jsonld
 from geo_experiment import config
 from geo_experiment.store import JsonlStore
@@ -41,11 +42,19 @@ class PipelineResearchFallback(ValueError):
         self.detail = detail
 
 
-def evidence_block(bundle):
+def evidence_block(bundle, full=False):
     parts = []
     for key in ("page_title", "meta_description"):
         if bundle.get(key):
             parts.append(f"{key}: {bundle[key]}")
+    if full:
+        # Whole page: all extracted text, plus paragraphs and bullets the text extractor missed.
+        text = bundle.get("raw_extracted_text", "")
+        extra = [x for x in bundle.get("paragraphs", []) + bundle.get("bullets", []) if x and x not in text]
+        parts += ["headings: " + " | ".join(bundle.get("headings", [])), "text: " + text]
+        if extra:
+            parts.append("other page text: " + "\n".join(extra))
+        return "\n\n".join(parts)
     parts += ["headings: " + " | ".join(bundle.get("headings", [])),
               "paragraphs: " + "\n".join(bundle.get("paragraphs", [])[:30]),
               "bullets: " + "\n".join(bundle.get("bullets", [])[:50]),
@@ -53,17 +62,31 @@ def evidence_block(bundle):
     return "\n\n".join(parts)
 
 
-def rewrite_b(bundle, base, llm_call):
-    messages = [{"role": "system", "content": B_PROMPT},
-                {"role": "user", "content": evidence_block(bundle)}]
+def source_word_count(bundle):
+    return len(evidence_block(bundle, full=True).split())
+
+
+def b_prompt_preserve(n_words):
+    return (B_PROMPT + " Keep every fact on the page: each service, product, menu item, price, staff member, "
+            "location, hour, policy and description. Do not summarize or drop details. Improve structure and "
+            "clarity: a short summary at the top, descriptive headings, and an FAQ answered only from page facts. "
+            f"The original page has about {n_words} words; the rewrite should have at least that many.")
+
+
+def rewrite_b(bundle, base, llm_call, mode=None):
+    preserve = (mode or config.REWRITE_MODE) == "preserve"
+    prompt = b_prompt_preserve(source_word_count(bundle)) if preserve else B_PROMPT
+    reserve = 8192 if preserve else 4096
+    messages = [{"role": "system", "content": prompt},
+                {"role": "user", "content": evidence_block(bundle, full=preserve)}]
     try:
-        raw = llm_call(messages, "rewrite_b_v1", "s0", reserve=4096)
+        raw = llm_call(messages, "rewrite_b_preserve_v1" if preserve else "rewrite_b_v1", "s0", reserve=reserve)
         data = parse_json_response(raw)
     except (ContextOverflow, OutputTruncated):
         raise
     except ValueError:
         repair = messages + [{"role": "user", "content": "Return one valid JSON object with title, meta_description, h1, sections (heading and body strings), and business. Use only the evidence above."}]
-        raw = llm_call(repair, "rewrite_b_repair_v1", "s0", reserve=4096)
+        raw = llm_call(repair, "rewrite_b_repair_v1", "s0", reserve=reserve)
         data = parse_json_response(raw)
     if not isinstance(data, dict):
         raise ValueError("rewrite B must return an object")
@@ -138,11 +161,13 @@ def rewrite_c(bundle, base, page_id, output_dir, max_iterations=2):
     initial = {"url": bundle["source_url"], "bundle": bundle, "page_type": "local_business",
                "generator_model": config.GEMMA, "reviewer_model": config.GEMMA,
                "max_iterations": max_iterations, "coverage_threshold": 7.5, "min_improvement": .5,
-               "iteration": 0, "coverage_history": []}
+               "iteration": 0, "coverage_history": [],
+               "preserve_content": config.REWRITE_MODE == "preserve"}
     progress = []
     progress_store = JsonlStore(Path(output_dir) / "versions" / page_id / "C_progress.jsonl")
     with capture_fallbacks() as fallbacks:
-        with env_override(OLLAMA_NUM_CTX=16384, OLLAMA_SEED=0, LLM_TIMEOUT_S=900, OLLAMA_KEEP_ALIVE="30m"):
+        with env_override(OLLAMA_NUM_CTX=config.REWRITE_NUM_CTX, OLLAMA_SEED=0,
+                          LLM_TIMEOUT_S=os.environ.get("LLM_TIMEOUT_S", 900), OLLAMA_KEEP_ALIVE="30m"):
             with use_call_cache(Path(output_dir) / "llm_calls" / "C" / f"{page_id}.jsonl"):
                 for update in graph.stream(initial):
                     progress.append(update)
@@ -162,6 +187,98 @@ def rewrite_c(bundle, base, page_id, output_dir, max_iterations=2):
                                                        "progress": progress, "final": initial})
     page, dropped = map_pipeline_output(initial, base)
     cache_rows = JsonlStore(Path(output_dir) / "llm_calls" / "C" / f"{page_id}.jsonl").latest.values()
-    context_warnings = sum(truncation_guard(row.get("meta", {}), 16384) for row in cache_rows)
+    context_warnings = sum(truncation_guard(row.get("meta", {}), config.REWRITE_NUM_CTX) for row in cache_rows)
     return page, {"progress": progress, "fallbacks": fallbacks,
                   "c_context_warning": context_warnings, "dropped_lines": dropped, "final": initial}
+
+
+ADDITIVE_PROMPT = (
+    "You improve a small local business's web page for search engines and AI assistants without removing "
+    "anything: the original page stays exactly as it is, and you only write additions placed around it. "
+    "Use ONLY facts stated in the page below. Return one JSON object with: "
+    "title (at most 60 characters: business name, what kind of business it is, and its city if stated); "
+    "meta_description (at most 155 characters); h1 (business name and kind of business); "
+    "summary (2 to 4 sentences for the top of the page that say plainly what the business is, what kind of "
+    "business it is, where it is if stated, its main offerings and what is distinctive about it); "
+    "key_facts (up to 8 short facts: offerings, specialties, location, hours, contact); "
+    "faq (3 to 6 objects with question and answer: what a customer would ask, such as what it offers, where it "
+    "is, what makes it different and how to order or book, answered only from the page); "
+    "business (schema.org keys only: name, description, address, telephone, email, openingHours, url). "
+    "Never invent hours, prices, phone numbers, addresses, years, awards, ratings or services. "
+    "Leave out anything the page does not state.")
+
+_HARD = re.compile(r"\$?\d[\d,.:/-]*")
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", str(text)).casefold()
+
+
+def hard_facts_supported(text, evidence):
+    """True when every number, price, phone or time in text also appears in the original page."""
+    ev = _norm(evidence)
+    ev_digits = re.sub(r"\D", "", ev)
+    for token in _HARD.findall(str(text)):
+        token = token.rstrip(".,:/-")
+        if not token or token.casefold() in ev:
+            continue
+        digits = re.sub(r"\D", "", token)
+        # Phone numbers may be formatted differently on the page: compare their digit runs.
+        if len(digits) >= 7 and digits in ev_digits:
+            continue
+        return False
+    return True
+
+
+def _sentences(text):
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", str(text or "")) if x.strip()]
+
+
+def rewrite_additive(bundle, base, llm_call, prompt_version="rewrite_b_additive_v1"):
+    """Keep the original page verbatim; add a gated lead summary, key facts, FAQ and metadata around it."""
+    evidence = evidence_block(bundle, full=True)
+    source = "\n".join([evidence, page_text(base)])
+    messages = [{"role": "system", "content": ADDITIVE_PROMPT}, {"role": "user", "content": evidence}]
+    raw = llm_call(messages, prompt_version, "s0", reserve=4096)
+    try:
+        data = parse_json_response(raw)
+    except ValueError:
+        repair = messages + [{"role": "user", "content": "Return one valid JSON object with title, meta_description, h1, summary, key_facts, faq and business. Use only the page above."}]
+        raw = llm_call(repair, prompt_version + "_repair", "s0", reserve=4096)
+        data = parse_json_response(raw)
+    if not isinstance(data, dict):
+        raise ValueError("additive rewrite must return an object")
+    dropped = 0
+    def keep(text):
+        nonlocal dropped
+        ok = hard_facts_supported(text, source)
+        dropped += not ok
+        return ok
+    summary = " ".join(x for x in _sentences(data.get("summary")) if keep(x))
+    facts = [str(x).strip() for x in (data.get("key_facts") or []) if str(x).strip() and keep(x)]
+    faq = [(str(q.get("question", "")).strip(), str(q.get("answer", "")).strip())
+           for q in (data.get("faq") or []) if isinstance(q, dict)]
+    faq = [(q, a) for q, a in faq if q and a and keep(q + " " + a)]
+    meta = {k: str(data.get(k) or "").strip() for k in ("title", "meta_description", "h1")}
+    for key in meta:
+        if meta[key] and not keep(meta[key]):
+            meta[key] = ""
+    sections = []
+    if summary:
+        sections.append({"heading": "Overview", "body": summary})
+    if facts:
+        sections.append({"heading": "Key facts", "body": "\n".join(f"- {x}" for x in facts)})
+    sections += [dict(x) for x in base.get("sections", [])]
+    sections += [{"heading": q, "body": a} for q, a in faq]
+    business = data.get("business") if isinstance(data.get("business"), dict) else {}
+    ev = _norm(source)
+    business = {k: v for k, v in business.items()
+                if k in ("name", "description", "address", "telephone", "email", "openingHours", "url")
+                and v and (k in ("name", "description") or all(_norm(x) in ev for x in (v if isinstance(v, list) else [v])))
+                and keep(v if isinstance(v, str) else " ".join(map(str, v)))}
+    result = dict(base)
+    result.update({"title": (meta["title"] or base.get("title", ""))[:60],
+                   "meta_description": (meta["meta_description"] or base.get("meta_description", ""))[:155],
+                   "h1": meta["h1"] or base.get("h1", ""), "sections": sections,
+                   "business": build_jsonld(business, base.get("business"))})
+    return result, {"raw": raw, "dropped_by_fact_gate": dropped, "added_faq": len(faq), "added_facts": len(facts)}
