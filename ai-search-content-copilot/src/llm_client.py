@@ -35,12 +35,41 @@ _CLAUDE_FALLBACK_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"
 _ANTHROPIC_CLIENT = None
 
 
+CLI_PREFIX = "cli:"
+_CLI_SYSTEM = "Follow the user's instructions exactly and return only the requested output."
+_CLI_JUDGES: dict = {}
+
+
 def _is_anthropic_model(model: str) -> bool:
     return model.startswith("claude-")
 
 
+def _is_cli_model(model: str) -> bool:
+    return model.startswith(CLI_PREFIX)
+
+
 def _is_ollama_model(model: str) -> bool:
-    return "/" not in model and not _is_anthropic_model(model)
+    return "/" not in model and not _is_anthropic_model(model) and not _is_cli_model(model)
+
+
+def _cli_judge(name: str):
+    if name not in _CLI_JUDGES:
+        import atexit
+        from pathlib import Path
+        from brand_study.llm_judges import ClaudeJudge, find_claude_binary
+        log = Path(__file__).resolve().parents[1] / "outputs" / "copilot" / "claude_cli_usage_limits.log"
+        judge = ClaudeJudge("copilot", name, find_claude_binary(),
+                            effort=os.environ.get("CLAUDE_EFFORT", "medium"), limit_log=log)
+        atexit.register(judge.close)
+        _CLI_JUDGES[name] = judge
+    return _CLI_JUDGES[name]
+
+
+def _call_claude_cli(prompt: str, model: str) -> str:
+    """Claude through the local Claude Code CLI (`claude -p`) on the user's own login, with all tools off and
+    an empty working directory. For local runs only: the CLI has no max-token or temperature setting."""
+    name = model[len(CLI_PREFIX):] or DEFAULT_CLAUDE_MODEL
+    return _cli_judge(name).ask(_CLI_SYSTEM, prompt).strip()
 
 
 def _anthropic_client():
@@ -169,6 +198,9 @@ def call_llm(
         if old and old.get("status") == "ok":
             return old["response"]
 
+    if _is_cli_model(model):
+        # ClaudeJudge already waits out usage limits and retries flag problems itself.
+        return _call_claude_cli(prompt, model)
     if _is_anthropic_model(model):
         # The Anthropic SDK already retries transient errors; a refusal or max_tokens stop would repeat.
         return _call_anthropic(prompt, model, max_new_tokens)

@@ -74,3 +74,21 @@ def test_max_tokens_raises(monkeypatch, calls):
     monkeypatch.setattr(llm_client, "_anthropic_client", lambda: _fake_client(_message("max_tokens"), calls))
     with pytest.raises(RuntimeError, match="max_tokens"):
         llm_client.call_llm("hi", model="claude-opus-5-6")
+
+
+def test_cli_routing_and_call(monkeypatch):
+    asked = []
+
+    class FakeJudge:
+        def ask(self, system, user, output_format="text"):
+            asked.append((system, user))
+            return " ok \n"
+
+    monkeypatch.setattr(llm_client, "_cli_judge", lambda name: asked.append(name) or FakeJudge())
+    assert llm_client._is_cli_model("cli:claude-opus-5-6")
+    assert not llm_client._is_ollama_model("cli:claude-opus-5-6")
+    assert not llm_client._is_anthropic_model("cli:claude-opus-5-6")
+    assert llm_client.call_llm("hello", model="cli:claude-opus-5-6") == "ok"
+    assert asked[0] == "claude-opus-5-6" and asked[1][1] == "hello"
+    assert llm_client.call_llm("x", model="cli:") == "ok"
+    assert asked[2] == llm_client.DEFAULT_CLAUDE_MODEL

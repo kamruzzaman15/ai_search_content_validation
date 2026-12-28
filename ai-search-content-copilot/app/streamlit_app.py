@@ -73,13 +73,16 @@ with st.sidebar:
     _env_model = os.environ.get("GENERATOR_MODEL", "gemma:latest")
     backend = st.radio(
         "Model Backend",
-        ["Ollama (local)", "Hugging Face", "Claude API"],
-        index=2 if _env_model.startswith("claude-") else 1 if "/" in _env_model else 0,
+        ["Ollama (local)", "Hugging Face", "Claude API", "Claude CLI (local)"],
+        index=(3 if _env_model.startswith("cli:") else 2 if _env_model.startswith("claude-")
+               else 1 if "/" in _env_model else 0),
         help=("Ollama runs models locally (needs a GPU for large models). Hugging Face uses the "
-              "Inference API. Claude API uses Anthropic's hosted models and needs no GPU."),
+              "Inference API. Claude API uses Anthropic's hosted models and needs no GPU. Claude CLI runs "
+              "`claude -p` on this machine with your own Claude login: local use only, not for a deployed app."),
     )
     using_ollama = backend == "Ollama (local)"
     using_claude = backend == "Claude API"
+    using_cli = backend == "Claude CLI (local)"
 
     if using_ollama:
         ollama_base_url = st.text_input(
@@ -118,6 +121,16 @@ with st.sidebar:
         )
         hf_token = ""
         ollama_base_url = ""
+    elif using_cli:
+        st.caption("Uses the Claude Code CLI on this machine (log in once with `claude`, then `/login`). "
+                   "Slower than the API: one CLI process per call.")
+        _cli_default = lambda v: v[4:] if v.startswith("cli:") else "claude-opus-5-6"
+        generator_model = "cli:" + st.text_input(
+            "Generator Model", value=_cli_default(_env_model),
+            help="Claude model ID passed to `claude --model`").strip()
+        reviewer_model = "cli:" + st.text_input(
+            "Reviewer Model", value=_cli_default(os.environ.get("REVIEWER_MODEL", ""))).strip()
+        anthropic_api_key = hf_token = ollama_base_url = ""
     else:
         anthropic_api_key = ""
         hf_token = st.text_input(
@@ -202,7 +215,7 @@ if "run_history" not in st.session_state:
 if run_button and using_langgraph:
     if not product_url.strip():
         st.error("Please enter a product page URL.")
-    elif not using_ollama and not using_claude and not hf_token.strip():
+    elif not using_ollama and not using_claude and not using_cli and not hf_token.strip():
         st.error("Please enter your Hugging Face token in the sidebar.")
     else:
         if using_ollama:
@@ -211,7 +224,7 @@ if run_button and using_langgraph:
             if anthropic_api_key.strip():
                 os.environ["ANTHROPIC_API_KEY"] = anthropic_api_key.strip()
                 llm_client._ANTHROPIC_CLIENT = None  # pick up a changed key
-        else:
+        elif not using_cli:
             os.environ["HF_TOKEN"] = hf_token
         os.environ["GENERATOR_MODEL"] = generator_model
         os.environ["REVIEWER_MODEL"]  = reviewer_model
@@ -359,7 +372,7 @@ if run_button and using_langgraph:
 if run_button and not using_langgraph:
     if not product_url.strip():
         st.error("Please enter a product page URL.")
-    elif not using_ollama and not using_claude and not hf_token.strip():
+    elif not using_ollama and not using_claude and not using_cli and not hf_token.strip():
         st.error("Please enter your Hugging Face token in the sidebar.")
     else:
         if using_ollama:
@@ -368,7 +381,7 @@ if run_button and not using_langgraph:
             if anthropic_api_key.strip():
                 os.environ["ANTHROPIC_API_KEY"] = anthropic_api_key.strip()
                 llm_client._ANTHROPIC_CLIENT = None  # pick up a changed key
-        else:
+        elif not using_cli:
             os.environ["HF_TOKEN"] = hf_token
         os.environ["GENERATOR_MODEL"] = generator_model
         os.environ["REVIEWER_MODEL"] = reviewer_model
