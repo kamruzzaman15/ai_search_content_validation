@@ -385,11 +385,29 @@ Results go to `outputs/geo_experiment_preserve/`. The default mode (`compact`) r
 
 The full tables are in `outputs/geo_experiment_preserve/report.md`, which is committed; the rest of that folder is not.
 
-### Second follow-up: additive rewrites (incomplete)
+### Second follow-up: additive rewrites (run finished 2026-12-27)
 
 `GEO_REWRITE_MODE=additive` keeps page A verbatim and only adds a lead summary, up to 8 key facts, an FAQ and metadata, all from one prompt. B is written by Gemma 4 31B and C by Claude with the same prompt, so this variant compares models, not the agent pipeline. A fact gate drops any added sentence whose numbers (prices, phones, hours, years) do not appear on the original page, and JSON-LD keeps only values found on the page. Because Claude also answers and judges, read the per-model splits for self-preference.
 
-The run started on 2026-12-21 in `outputs/geo_experiment_additive/`. Rewrite, render and rank finished (55 versions, 276 rankings), but the evaluate stage stopped after 480 answer calls, so there are **no results yet**. Re-running the same command resumes from the cache:
+**Results.** Adding content around the untouched page is the first variant that did not lose visibility. Claude's additions (C) scored highest, but no difference is significant.
+
+| | A (original) | B (Gemma adds) | C (Claude adds) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | 76% | 74% | **82%** |
+| Business mentioned in the answer | **50%** | 46% | 49% |
+| In the cross-encoder top 5 | 77% | 75% | **82%** |
+| SEO content score vs A | — | **+13** | +12 |
+| Length vs A (median visible words) | 1.0× | 1.3× | 1.5× |
+
+- **Visibility:** C vs A citation is 7.5 points higher (95% CI −3 to +19, Holm p = 1.0). B vs A is −1 point. Cross-encoder reciprocal rank does not differ significantly.
+- **SEO:** both additive versions gain 12–13 points over A (Holm p < 0.001), about as much as the full rewrites.
+- **Fact check:** the judges rejected 17 claims in B and 15 in C, against 26 and 58 in the preserve run. The report's "possibly invented hard facts" count (B 64, C 82) includes hard-fact claims the judges marked uncertain, not only rejected ones, so it is higher than the rejected count.
+- **Coverage:** 918 answer rows (459 Qwen, 459 Claude). 4 Qwen answers were excluded: 2 truncated twice, and 2 truncated once whose retry was skipped because the shared GPU was busy. The retry would have sent an identical request (temperature 0, fixed seed), so it would very likely have truncated again.
+- **Comparison across runs:** the three runs share pages, competitors, queries and version A, so A's numbers are identical. Only B and C changed.
+
+The full tables are in `outputs/geo_experiment_additive/report.md`, which is committed; the rest of that folder is not.
+
+Re-run or resume with:
 
 ```bash
 GEO_EXPERIMENT_OUTPUT_DIR=outputs/geo_experiment_additive GEO_REWRITE_MODE=additive \
