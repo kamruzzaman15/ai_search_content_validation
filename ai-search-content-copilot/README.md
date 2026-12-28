@@ -131,7 +131,7 @@ Product URL
 | `qwen2.5:latest` | Generator / Writer / Analyzer | Strong instruction following; handles all production and analysis steps |
 | `llama3.1:8b-instruct-q4_K_M` | Independent Reviewer | Different model for claim auditing prevents self-confirmation bias |
 
-Both run locally via **Ollama** with `think: false` passed through the native `/api/chat` endpoint for fast, deterministic structured output. A Hugging Face Inference API backend is also supported.
+Both run locally via **Ollama** with `think: false` passed through the native `/api/chat` endpoint for fast, deterministic structured output. A Hugging Face Inference API backend is also supported. A **Claude API** backend (any `claude-*` model ID, default `claude-opus-5-6`) runs the same pipeline with no GPU.
 
 ---
 
@@ -335,6 +335,7 @@ OLLAMA_BASE_URL=http://localhost:11434
 GENERATOR_MODEL=qwen2.5:latest
 REVIEWER_MODEL=llama3.1:8b-instruct-q4_K_M
 HF_TOKEN=          # only needed for Hugging Face backend
+ANTHROPIC_API_KEY= # only needed for the Claude API backend (or use `ant auth login`)
 SERPAPI_API_KEY=   # only needed for the brand visibility study (see below)
 ```
 
@@ -345,6 +346,21 @@ python3 -m streamlit run app/streamlit_app.py --server.port 8501 --server.headle
 ```
 
 Open **http://localhost:8501** in your browser.
+
+### Claude API backend (no GPU)
+
+Choose **Claude API** under *Model Backend* in the sidebar, or set a `claude-*` model in `.env`:
+
+```bash
+GENERATOR_MODEL=claude-opus-5-6
+REVIEWER_MODEL=claude-opus-5-6
+ANTHROPIC_API_KEY=   # or: ant auth login, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+- Calls go through the official `anthropic` SDK (`src/llm_client.py`). Any model ID starting with `claude-` is routed there; other IDs keep the Ollama / Hugging Face routing.
+- Current Claude models always think and reject `temperature`, so the agents' temperature is not sent. `max_tokens` is the agent's limit plus `CLAUDE_THINKING_HEADROOM` (default 8000) for thinking. `CLAUDE_EFFORT` sets the effort level (default `medium`).
+- Safety refusals use the server-side fallback (`fallbacks="default"`) on models that support it. A refusal that remains, or a `max_tokens` stop, raises an error instead of returning partial text.
+- Claude Opus 5.6 requires 30-day data retention on the Anthropic organization; use `claude-opus-5-5` under zero data retention.
 
 > **Remote server via VSCode:** forward port 8501 in the Ports tab, then open http://localhost:8501 locally.
 

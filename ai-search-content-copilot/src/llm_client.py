@@ -24,8 +24,57 @@ def use_call_cache(path):
         _CALL_CACHE.reset(token)
 
 
+class ClaudeRefusal(RuntimeError):
+    pass
+
+
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-6"
+# Models that accept the server-side refusal fallback (`fallbacks="default"`).
+_CLAUDE_FALLBACK_MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6",
+                           "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1")
+_ANTHROPIC_CLIENT = None
+
+
+def _is_anthropic_model(model: str) -> bool:
+    return model.startswith("claude-")
+
+
 def _is_ollama_model(model: str) -> bool:
-    return "/" not in model
+    return "/" not in model and not _is_anthropic_model(model)
+
+
+def _anthropic_client():
+    global _ANTHROPIC_CLIENT
+    if _ANTHROPIC_CLIENT is None:
+        import anthropic
+        # Credentials come from ANTHROPIC_API_KEY (or an `ant auth login` profile). The SDK retries on its own.
+        _ANTHROPIC_CLIENT = anthropic.Anthropic(timeout=float(os.environ.get("LLM_TIMEOUT_S", "600")))
+    return _ANTHROPIC_CLIENT
+
+
+def _call_anthropic(prompt: str, model: str, max_new_tokens: int) -> str:
+    """Claude via the Messages API. Current Claude models reject temperature and always think, so
+    temperature is not sent and max_tokens leaves room for thinking on top of the visible answer."""
+    kwargs = {
+        "model": model,
+        "max_tokens": max_new_tokens + int(os.environ.get("CLAUDE_THINKING_HEADROOM", "8000")),
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {"effort": os.environ.get("CLAUDE_EFFORT", "medium")},
+    }
+    if model in _CLAUDE_FALLBACK_MODELS:
+        # On a safety refusal the API re-runs the request on a fallback model in the same call.
+        kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    # Streaming avoids HTTP timeouts on long outputs; the SDK assembles the final message.
+    with _anthropic_client().beta.messages.stream(**kwargs) as stream:
+        message = stream.get_final_message()
+    if message.stop_reason == "refusal":
+        category = getattr(message.stop_details, "category", None) if message.stop_details else None
+        raise ClaudeRefusal(f"{model} declined the request (category: {category})")
+    text = "".join(block.text for block in message.content if block.type == "text").strip()
+    if message.stop_reason == "max_tokens":
+        raise RuntimeError(f"{model} hit max_tokens ({kwargs['max_tokens']}); raise max_new_tokens "
+                           "or CLAUDE_THINKING_HEADROOM")
+    return text
 
 
 def _call_ollama(prompt: str, model: str, max_new_tokens: int, temperature: float) -> str:
@@ -119,6 +168,10 @@ def call_llm(
         old = cache.effective(canon_sha(payload))
         if old and old.get("status") == "ok":
             return old["response"]
+
+    if _is_anthropic_model(model):
+        # The Anthropic SDK already retries transient errors; a refusal or max_tokens stop would repeat.
+        return _call_anthropic(prompt, model, max_new_tokens)
 
     for attempt in range(retries):
         try:
