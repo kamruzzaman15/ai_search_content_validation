@@ -1,0 +1,128 @@
+[
+  {
+    "sentences": [
+      [
+        [
+          "Miami",
+          "coffee",
+          "opens",
+          "daily",
+          "."
+        ],
+        "Miami coffee opens daily. [1]",
+        [
+          1
+        ]
+      ]
+    ],
+    "n": 2,
+    "expected_scores": [
+      4.0,
+      0
+    ],
+    "expected_shares": [
+      1.0,
+      0.0
+    ]
+  },
+  {
+    "sentences": [
+      [
+        [
+          "Local",
+          "coffee",
+          "serves",
+          "espresso",
+          "."
+        ],
+        "Local coffee serves espresso. [1][2]",
+        [
+          1,
+          2
+        ]
+      ],
+      [
+        [
+          "Another",
+          "place",
+          "serves",
+          "tea",
+          "."
+        ],
+        "Another place serves tea. [2]",
+        [
+          2
+        ]
+      ]
+    ],
+    "n": 2,
+    "expected_scores": [
+      2.0,
+      3.4715177646857693
+    ],
+    "expected_shares": [
+      0.36552928931500245,
+      0.6344707106849976
+    ]
+  },
+  {
+    "sentences": [
+      [
+        [
+          "First",
+          "sentence",
+          "."
+        ],
+        "First sentence. [1]",
+        [
+          1
+        ]
+      ],
+      [
+        [
+          "Last",
+          "sentence",
+          "."
+        ],
+        "Last sentence. [2]",
+        [
+          2
+        ]
+      ]
+    ],
+    "n": 3,
+    "expected_scores": [
+      2.0,
+      0.7357588823428847,
+      0
+    ],
+    "expected_shares": [
+      0.7310585786300049,
+      0.2689414213699951,
+      0.0
+    ]
+  },
+  {
+    "sentences": [
+      [
+        [
+          "No",
+          "citation",
+          "here",
+          "."
+        ],
+        "No citation here.",
+        []
+      ]
+    ],
+    "n": 2,
+    "expected_scores": [
+      0,
+      0
+    ],
+    "expected_shares": [
+      0.5,
+      0.5
+    ]
+  }
+]

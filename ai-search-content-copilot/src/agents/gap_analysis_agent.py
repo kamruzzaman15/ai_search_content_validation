@@ -2,6 +2,7 @@ from __future__ import annotations
 import os
 from src.llm_client import call_llm, parse_json_response
 from src.schemas import ContentGaps, ProductFacts
+from src.agents.fallback_tracking import record_fallback
 
 
 SYSTEM_PROMPT = """\
@@ -48,15 +49,29 @@ JSON:
 """
 
 
-def run(facts: ProductFacts, model: str | None = None, token: str | None = None) -> ContentGaps:
+def run(facts: ProductFacts, model: str | None = None, token: str | None = None,
+        page_type: str = "product") -> ContentGaps:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(facts)
+    if page_type == "local_business":
+        prompt = ("Identify only real information gaps in this local business page. Ask about missing services, "
+                  "location, hours or amenities without supplying answers. Return JSON matching this schema:\n"
+                  + SCHEMA_EXAMPLE + "\n"
+                  + facts.model_dump_json(indent=2))
     raw = call_llm(prompt, model=model, token=token, max_new_tokens=1024, temperature=0.3)
 
     try:
         data = parse_json_response(raw)
         return ContentGaps.model_validate(data)
-    except Exception:
+    except Exception as exc:
+        if page_type == "local_business":
+            record_fallback("gap_analysis", exc)
+            return ContentGaps(missing_sections=facts.missing_information,
+                recommended_internal_questions=[
+                    "Which services are offered at this location?",
+                    "What are the confirmed address and opening hours?",
+                    "Which amenities can visitors use?",
+                ])
         return ContentGaps(
             missing_sections=facts.missing_information,
             recommended_internal_questions=[

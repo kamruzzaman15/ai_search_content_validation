@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +57,46 @@ class ProductFacts(BaseModel):
     competitive_positioning: list[CompetitivePosition] = Field(default_factory=list)
     claims_needing_review: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
+
+
+class LocalBusinessFacts(BaseModel):
+    business_name: str = ""
+    business_category: str = ""
+    short_summary: str = ""
+    address: str = ""
+    city: str = ""
+    telephone: str = ""
+    email: str = ""
+    opening_hours: list[str] = Field(default_factory=list)
+    services: list[EvidencedPoint] = Field(default_factory=list)
+    amenities: list[EvidencedPoint] = Field(default_factory=list)
+    differentiators: list[EvidencedPoint] = Field(default_factory=list)
+    claims_needing_review: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+
+    @field_validator("address", "telephone", "email", mode="before")
+    @classmethod
+    def _join_locations(cls, value):
+        # Multi-location pages: models may return one entry per location.
+        if isinstance(value, list):
+            return "; ".join(str(v) for v in value if v)
+        return value
+
+    @field_validator("city", mode="before")
+    @classmethod
+    def _primary_city(cls, value):
+        # The city goes into the page title, so keep the first (primary) location.
+        if isinstance(value, list):
+            return str(next((v for v in value if v), ""))
+        return value
+
+    @property
+    def product_name(self) -> str:
+        return self.business_name
+
+    @property
+    def product_line(self) -> str:
+        return self.business_category
 
 
 # ---------------------------------------------------------------------------

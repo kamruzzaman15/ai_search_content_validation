@@ -59,12 +59,17 @@ def run(
     questions: list[str],
     model: str | None = None,
     token: str | None = None,
+    page_type: str = "product",
 ) -> list[GEOSimResult]:
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     results: list[GEOSimResult] = []
 
     for question in questions:
         prompt = _build_prompt(markdown, question)
+        if page_type == "local_business":
+            prompt = ("Using only this local business page, answer the question and score coverage 0–10. "
+                      "Return GEOSimResult JSON with question, simulated_answer, key_facts_surfaced, "
+                      "key_facts_missed, coverage_score.\nPage:\n" + markdown + "\nQuestion: " + question)
         raw = call_llm(prompt, model=model, token=token, max_new_tokens=1024, temperature=0.2)
 
         try:

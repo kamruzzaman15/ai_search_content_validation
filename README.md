@@ -308,6 +308,116 @@ The full documentation is in [ai-search-content-copilot/README.md](ai-search-con
 
 ---
 
+## GEO Rewrite Experiment (Part 2)
+
+`ai-search-content-copilot/geo_experiment/` asks whether an agent rewrite helps a small business. It selects about 30 small/local
+businesses from Part 1 and compares three versions of each business's page, rendered with the same HTML template:
+
+| Version | What it is |
+|---|---|
+| **A** | The original page |
+| **B** | A one-prompt rewrite (Gemma 4 31B) |
+| **C** | The nine-step agent pipeline in local-business mode (Gemma 4 31B) |
+
+Each version is measured four ways:
+
+- **Mini search engine:** the page competes with the **real** Google top 10 and AI Overview sources that Part 1 recorded for each query. It is ranked by BM25, a dense embedding model and a cross-encoder. A calibration check reports how closely each ranker reproduces Google's real order.
+- **AI answer simulation:** Qwen 3.8 27B and Claude Opus 5.5 answer each query from the top 5 retrieved pages, with citations. The metrics follow the [GEO paper](https://arxiv.org/abs/2311.09735): whether the page is cited, whether the business is mentioned, and the position-adjusted word count.
+- **SEO audit:** Lighthouse-style checks written in Python, covering title, meta description, headings, link text, alt text, `LocalBusiness` JSON-LD, canonical and viewport.
+- **Fact check:** every claim in B and C is judged against the original page by Qwen and Claude. Invented contact details, prices and hours are highlighted.
+
+The report gives paired C−A, C−B and B−A differences across pages, with bootstrap 95% intervals, Wilcoxon tests and Holm correction.
+
+```bash
+cd ai-search-content-copilot
+python -m geo_experiment run-all --dry-run   # show the plan; every stage also has --limit
+python -m geo_experiment run-all --yes       # select → competitors → rewrite → render → rank → evaluate → report
+```
+
+A full run takes many hours. It uses one large Ollama model at a time (about 25 GB of VRAM, or the CPU, much slower), and the models are pulled and deleted as in Part 1.
+This is a **simulation**, not real Google ranking or AI Overview placement. It has no backlink, review or authority signals, the sample is small, and the judges are LLMs.
+### Results (30 pages, run finished 2026-12-09)
+
+The rewrites **raised SEO audit scores but lowered visibility in the simulated AI answers.** The agent pipeline (C) did worst.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 59% | 45% |
+| Business mentioned in the answer | **50%** | 36% | 28% |
+| In the cross-encoder top 3 | **43%** | 28% | 18% |
+| SEO content score vs A | — | **+10** | **+15** |
+| Median visible words | **859** | 301 | 188 |
+
+- **C vs A:** citation rate is 29 points lower (95% CI −45 to −13, Holm p = 0.036) and cross-encoder reciprocal rank is lower (Holm p = 0.002). The SEO content score is 15 points higher (Holm p < 0.001).
+- **C vs B:** C is not significantly different on citation (Holm p = 0.19). Its SEO content score is 5 points higher (Holm p = 0.033).
+- **Likely cause:** the rewrites kept about a quarter to a third of the original text and lost detail that retrieval and answers depend on. This is a reading of the word counts, not a tested cause.
+- **Fact check:** both rewrites added claims the original did not support. The check flagged 15 possibly invented hard facts in B and 14 in C (hours, prices, years of experience), and 72 unsupported or disputed claims overall. C had slightly fewer rejected claims than B, which is not significant.
+- **Coverage:** 918 answers (459 Qwen, 459 Claude); 2 Qwen answers were truncated twice and excluded.
+- **Caveat:** the rankers match Google's real organic order poorly on these pools (mean Spearman −0.09 to 0.06), so rank differences are rough.
+
+The full tables are in `outputs/geo_experiment/report.md`. That folder is not committed.
+
+### Follow-up: content-preserving rewrites (run finished 2026-12-10)
+
+In the first run, both rewriters worked from a page excerpt: at most 30 paragraphs, 50 bullets and 3,000 characters of text. That cut 17 of the 30 pages. C's writer also rebuilt the page from extracted facts alone. The follow-up asks whether rewrites still lose visibility when they keep the whole page. It runs the same 30 pages, competitors and version A with `GEO_REWRITE_MODE=preserve`:
+
+- B and C receive the whole page.
+- The prompts require keeping every fact and at least the original word count, and they add a summary and an FAQ from page facts.
+- C's writer and reviser also see the original page text.
+- Gemma's context is 24,576 tokens (`GEO_REWRITE_NUM_CTX`).
+
+Results go to `outputs/geo_experiment_preserve/`. The default mode (`compact`) reproduces the first run.
+
+**Results.** Keeping the whole page removed most of the visibility loss, but neither rewrite beat the original, and both added more unsupported facts.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 70% | 67% |
+| Business mentioned in the answer | **50%** | 42% | 47% |
+| In the cross-encoder top 3 | **43%** | 34% | 29% |
+| SEO content score vs A | — | +6 | **+15** |
+| Length vs A (median visible words) | 1.0× | 0.9× | 1.2× |
+
+- **Visibility:** no citation, mention or rank difference is significant (all Holm p = 1.0). C vs A citation is 7 points lower (95% CI −19 to +4), against 29 points lower in the first run, where B and C kept about 0.3× and 0.2× of A's words.
+- **SEO:** C's content score is 15 points above A and 9 above B (both Holm p < 0.001). B vs A is +6 (Holm p = 0.12).
+- **Fact check:** possibly invented hard facts rose to 41 in B and 57 in C (15 and 14 in the first run). The judges rejected 26 claims in B and 58 in C. Longer rewrites gave the models more room to add details the page does not state.
+- **Coverage and caveat:** 918 answers (459 Qwen, 459 Claude). Ranker calibration against Google's organic order is still poor (mean Spearman −0.09 to 0.06).
+
+The full tables are in `outputs/geo_experiment_preserve/report.md`, which is committed; the rest of that folder is not.
+
+### Second follow-up: additive rewrites (run finished 2026-12-27)
+
+`GEO_REWRITE_MODE=additive` keeps page A verbatim and only adds a lead summary, up to 8 key facts, an FAQ and metadata, all from one prompt. B is written by Gemma 4 31B and C by Claude with the same prompt, so this variant compares models, not the agent pipeline. A fact gate drops any added sentence whose numbers (prices, phones, hours, years) do not appear on the original page, and JSON-LD keeps only values found on the page. Because Claude also answers and judges, read the per-model splits for self-preference.
+
+**Results.** Adding content around the untouched page is the first variant that did not lose visibility. Claude's additions (C) scored highest, but no difference is significant.
+
+| | A (original) | B (Gemma adds) | C (Claude adds) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | 76% | 74% | **82%** |
+| Business mentioned in the answer | **50%** | 46% | 49% |
+| In the cross-encoder top 5 | 77% | 75% | **82%** |
+| SEO content score vs A | — | **+13** | +12 |
+| Length vs A (median visible words) | 1.0× | 1.3× | 1.5× |
+
+- **Visibility:** C vs A citation is 7.5 points higher (95% CI −3 to +19, Holm p = 1.0). B vs A is −1 point. Cross-encoder reciprocal rank does not differ significantly.
+- **SEO:** both additive versions gain 12–13 points over A (Holm p < 0.001), about as much as the full rewrites.
+- **Fact check:** the judges rejected 17 claims in B and 15 in C, against 26 and 58 in the preserve run. The report's "possibly invented hard facts" count (B 64, C 82) includes hard-fact claims the judges marked uncertain, not only rejected ones, so it is higher than the rejected count.
+- **Coverage:** 918 answer rows (459 Qwen, 459 Claude). 4 Qwen answers were excluded: 2 truncated twice, and 2 truncated once whose retry was skipped because the shared GPU was busy. The retry would have sent an identical request (temperature 0, fixed seed), so it would very likely have truncated again.
+- **Comparison across runs:** the three runs share pages, competitors, queries and version A, so A's numbers are identical. Only B and C changed.
+
+The full tables are in `outputs/geo_experiment_additive/report.md`, which is committed; the rest of that folder is not.
+
+Re-run or resume with:
+
+```bash
+GEO_EXPERIMENT_OUTPUT_DIR=outputs/geo_experiment_additive GEO_REWRITE_MODE=additive \
+    python -m geo_experiment run-all --yes --accept-fallback
+```
+
+The full documentation is in [ai-search-content-copilot/README.md](ai-search-content-copilot/README.md#part-2-geo-rewrite-experiment).
+
+---
+
 ## Agent Development Workflow
 
 [`agent_workflow/`](agent_workflow/README.md) runs the Claude Code and Codex CLIs as a build team:
@@ -322,7 +432,8 @@ Implementer ──▶ Code reviewer    (up to 5 rounds until approved)
 - When it hits a usage limit, it waits for the reset and continues.
 - It never commits.
 
-`brand_study` was built with this workflow. The task and the approved plan are in `agent_workflow/tasks/`.
+`brand_study` and `geo_experiment` were built with this workflow. The task briefs and approved plans are in `agent_workflow/tasks/`.
+An interrupted run continues with `--resume <run folder>`, and `agent_workflow/resume_all.sh` restarts unfinished Part 1/Part 2 jobs after a reboot.
 
 ```bash
 python3 agent_workflow/orchestrate.py --workdir ai-search-content-copilot
@@ -335,6 +446,8 @@ python3 agent_workflow/orchestrate.py --workdir ai-search-content-copilot
 ```
 agent_workflow/                       — Plan → review → implement → review orchestrator (Claude Code / Codex)
 │   ├── orchestrate.py
+│   ├── resume_all.sh                 — Restart unfinished Part 1 / Part 2 jobs after a reboot
+│   ├── roles.*.json                  — Role settings (tool, model, effort)
 │   └── tasks/                        — Task briefs and approved plans
 │
 ai-search-content-copilot/
@@ -365,14 +478,23 @@ ai-search-content-copilot/
 │   ├── ollama_lifecycle.py               — Pull → use → delete helper for Ollama models
 │   └── data/                             — Query set, brand rules, label overrides
 │
+├── geo_experiment/                   — Part 2: A/B/C GEO rewrite experiment (mini search engine, answer simulation, SEO audit, fact check)
+│   ├── select.py / competitors.py        — Pick small businesses from Part 1; fetch their real competitors
+│   ├── rewrite.py / render.py            — B (one prompt) and C (agent pipeline) rewrites; same HTML template for A/B/C
+│   ├── rank.py / geo.py                  — BM25, dense and cross-encoder ranking; Qwen/Claude answers and GEO metrics
+│   ├── seo.py / claims.py                — Python SEO audit; claim extraction and fact check
+│   └── analysis.py / report.py           — Paired comparisons, bootstrap CIs, Wilcoxon + Holm
+│
 ├── tests/test_brand_study/           — Offline tests with mocked SerpApi responses
+├── tests/test_geo_experiment/        — Offline tests for Part 2 (mocked models)
 │
 ├── evaluate.py                       — CLI: automated quality checks
 ├── evaluate_baseline.py              — CLI: one-shot vs agentic comparison
 │
 ├── outputs/
 │   ├── eval/                         — Saved markdown and audit files from CLI runs
-│   └── brand_study/                  — SerpApi cache and study results (not committed)
+│   ├── brand_study/                  — SerpApi cache and study results (not committed)
+│   └── geo_experiment/               — Part 2 snapshots, rewrites, rankings and report (not committed)
 │
 ├── .env                              — Model config (Ollama URL + model names) and SERPAPI_API_KEY
 ├── .env.example

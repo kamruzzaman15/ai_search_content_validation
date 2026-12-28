@@ -283,14 +283,23 @@ ai-search-content-copilot/
 │   ├── ollama_lifecycle.py               — Pull → use → delete helper for Ollama models
 │   └── data/                             — Query set, brand rules, label overrides
 │
+├── geo_experiment/                   — Part 2: A/B/C GEO rewrite experiment (mini search engine, answer simulation, SEO audit, fact check)
+│   ├── select.py / competitors.py        — Pick small businesses from Part 1; fetch their real competitors
+│   ├── rewrite.py / render.py            — B (one prompt) and C (agent pipeline) rewrites; same HTML template for A/B/C
+│   ├── rank.py / geo.py                  — BM25, dense and cross-encoder ranking; Qwen/Claude answers and GEO metrics
+│   ├── seo.py / claims.py                — Python SEO audit; claim extraction and fact check
+│   └── analysis.py / report.py           — Paired comparisons, bootstrap CIs, Wilcoxon + Holm
+│
 ├── tests/test_brand_study/           — Offline tests with mocked SerpApi responses
+├── tests/test_geo_experiment/        — Offline tests for Part 2 (mocked models)
 │
 ├── evaluate.py                       — CLI: automated quality checks
 ├── evaluate_baseline.py              — CLI: one-shot vs agentic comparison
 │
 ├── outputs/
 │   ├── eval/                         — Saved markdown and audit files from CLI runs
-│   └── brand_study/                  — SerpApi cache and study results (not committed)
+│   ├── brand_study/                  — SerpApi cache and study results (not committed)
+│   └── geo_experiment/               — Part 2 snapshots, rewrites, rankings and report (not committed)
 │
 ├── .env                              — Model config (Ollama URL + model names) and SERPAPI_API_KEY
 ├── .env.example
@@ -727,9 +736,147 @@ Safety rules:
 - It deletes through the HTTP API (`DELETE /api/delete`). If that fails and the model is still listed, it falls back to `ollama rm`, with `OLLAMA_HOST` derived from `OLLAMA_BASE_URL` (this overrides any inherited `OLLAMA_HOST`). If no CLI host can be derived (a proxy path prefix, or credentials in the URL), the fallback is disabled and the exact manual command is printed.
 - Limits: if someone else pulls the same tag during your run, it is deleted too. On a remote server, the disk and GPU checks describe this machine only.
 
-Part 2 model tags (not verified yet): the rewriter is `gemma4:31b` (env `STUDY_REWRITER_MODEL`), and the judge is a
-**placeholder** (`STUDY_JUDGE_MODEL`, which must be set to the real Qwen 3.x 27B tag). The helper refuses
-placeholder tags.
+Part 2 uses `gemma4:31b` for rewrites, `qwen3.8:27b` for local answers and judging, and Claude Opus 5.5 through the CLI. The experimental package reads the verified tags from `brand_study.config.LLM_JUDGES`; the older `STUDY_JUDGE_MODEL` placeholder is not used by Part 2.
+
+---
+
+## Part 2: GEO rewrite experiment
+
+`geo_experiment/` compares three versions of a small local business page selected from Part 1: A is the saved original, B is one fixed Gemma prompt, and C is the existing nine-step agent pipeline in local-business mode. Each version is rendered with the same HTML template. The candidate pool for each query contains the real Part 1 organic top ten and AI Overview sources, with the target's original domain removed. Pages are never published.
+
+Selection freezes the current Part 1 runs in `outputs/geo_experiment/candidates.json` and `pools_all.json`, so later collection cannot change an experiment in progress. A fixed seed balances coffee and skincare and favors local queries, organic appearances and pages not cited in the same AI Overview. Fetched HTML and extracted text are saved under `snapshots/`; thin or unavailable pages are logged. The fetcher checks public DNS addresses, redirect hops and robots.txt. Competitor fetch failures use the SerpApi snippet.
+
+Run the stages in order, keeping the same manifest path throughout:
+
+```bash
+python -m geo_experiment select --n 30 --seed 20261112 --dry-run
+python -m geo_experiment select --n 30 --seed 20261112
+python -m geo_experiment competitors
+python -m geo_experiment rewrite --variants B,C
+python -m geo_experiment render
+python -m geo_experiment rank --rankers bm25,dense,cross
+python -m geo_experiment evaluate --models qwen,claude --tasks answers,claims
+python -m geo_experiment report
+python -m geo_experiment status
+```
+
+`python -m geo_experiment run-all` resumes stages from the frozen manifest. Every stage accepts `--manifest`, `--limit` and `--dry-run`. `rewrite` uses Gemma 4 31B for both pipeline roles; `evaluate` uses Qwen 3.8 27B and Claude Opus 5.5 at high effort through the existing no-tools Claude CLI integration. Qwen also extracts claims. A model already installed is unloaded but never deleted. A model pulled by this experiment is unloaded and deleted, including after a failed pull; failed startup before acquisition does neither. The two Ollama tags are used in sequence, with a residency gate before encoder and Qwen stages. An exact-request cache includes the answer repeat ID, keeping distinct repeats while allowing identical contexts within one repeat to share a call.
+
+`select`, `rewrite`, `evaluate` and `run-all` ask for confirmation before network or model work. Pass `--yes` for unattended runs. If an owned Ollama tag cannot be removed through the API or CLI, the command prints a manual `ollama rm` instruction.
+
+`evaluate` saves its answer design in `outputs/geo_experiment/evaluation_design.json` (models, repeats, modes and retrieval ranker). A later standalone `report` reads this design, so its expected-cell denominator matches the simulation that ran; report flags can override it. The fetch cache decodes HTML from the response bytes using a declared charset or HTML encoding detection, and snapshot HTML is written atomically. If a claim-extraction section remains malformed after one repair, claims recovered from the other sections are still judged and shown in the report. The incomplete extraction is excluded from page-wide factual comparisons.
+
+Ranking uses BM25, a dense sentence transformer and a cross-encoder, reporting target rank, reciprocal rank and top-three/top-five rates. Calibration compares each ranker with observed Google organic order; a poor calibration warning limits the interpretation of simulated rank gains. Answer simulation uses the actual retrieved top five, shuffled deterministically per repeat, and records when the target is absent. A Python SEO audit checks title, meta description, headings, link text, image alt text, `LocalBusiness` JSON-LD, canonical and viewport. It reports both all-check and content-only scores.
+
+The JSON-LD parser finds local-business entities across multiple script blocks and `@graph`, including coffee shop and beauty business subtypes. Grouped answer citations such as `[1, 3]` count for citation presence and first-citation position; the reference PAWC calculation still uses its original single-source bracket parser. The report shows counts of both citation forms. Rank cache keys depend on the scoring model, not the CPU/GPU device, so `evaluate` can reuse rankings produced with a different device flag.
+
+Claim review compares B and C with the full original snapshot. Qwen and Claude each judge extracted atomic claims. Short sources are judged in full; longer sources use a likely-evidence pass followed by a complete passage scan for claims still lacking support. A positive verdict needs a quote found in the snapshot. An absence verdict is accepted only after every source passage was covered for that claim by a budget-checked request; incomplete coverage stays unresolved. Contact, price and hour claims that are not fully supported are highlighted, and a separate pattern check flags hard facts the claim extractor missed. Requests use a conservative UTF-8 byte token estimate (2.5 bytes/token), a 0.85 context safety factor and reserved output tokens. The post-call truncation guard is a backstop because Ollama's prompt token count can under-report KV-cache reuse.
+
+Visible text split by inline HTML tags is joined into block passages before quote checking. A retains extractor-only text that its HTML parser misses, and the report records its word coverage before and after augmentation. Pass-1 claims are packed into budgeted requests with prioritized contact and hard-value evidence; Claude uses the full source directly when it fits one window. The evaluate dry run includes estimated pass-1 calls. An invalid positive evidence quote remains unresolved even if a later scan finds no support. Rendered Markdown creates links, emphasis, lists and simple tables, so link-text auditing reflects actual links.
+
+`evaluate --qwen-tokenizer NAME` uses a locally cached Hugging Face tokenizer for Qwen request budgets; it never downloads one. Malformed judge JSON gets one repair request, then smaller claim batches. A single claim whose response remains malformed stays unresolved. Malformed responses are never cached as successful calls. `render --lighthouse auto` attempts an installed Lighthouse CLI when Node is at least 18; the Python audit remains the comparable score, and CLI failures are recorded as skips.
+
+The position-adjusted word count follows the [GEO reference implementation](https://github.com/GEO-optim/GEO/blob/main/src/utils.py): a sentence's eligible word count is split across its citations and multiplied by `exp(-i/(N-1))` for zero-based sentence index `i`; a single sentence has weight 1. Out-of-range citations are ignored. The raw target count and normalized share are recorded. With zero total citation weight, the reference returns equal shares for every source. The [paper's equation](https://arxiv.org/html/2311.09735v3) uses a different denominator; the code convention is the primary reported metric.
+
+The report compares C−A, C−B and B−A on valid cells matched separately for each contrast. The unit is the page. Within a page, answer repeats are averaged within queries, then queries within each model, then Qwen and Claude with equal weight. Coverage uses the expected design cells. Page differences receive a bootstrap 95% interval and Wilcoxon signed-rank test; the ten primary tests use Holm correction. Tidy CSVs and `report.md` are written under `outputs/geo_experiment/`.
+
+Descriptive paired results also cover citation and mention position, PAWC share, and splits by sector, wording, answer model, ranker, retrieval mode, page stratum, snippet-free contexts and nonempty answers.
+
+### Results (30 pages, run finished 2026-12-09)
+
+The rewrites **raised SEO audit scores but lowered visibility in the simulated AI answers.** The agent pipeline (C) did worst.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 59% | 45% |
+| Business mentioned in the answer | **50%** | 36% | 28% |
+| In the cross-encoder top 3 | **43%** | 28% | 18% |
+| SEO content score vs A | — | **+10** | **+15** |
+| Median visible words | **859** | 301 | 188 |
+
+- **C vs A:** citation rate is 29 points lower (95% CI −45 to −13, Holm p = 0.036) and cross-encoder reciprocal rank is lower (Holm p = 0.002). The SEO content score is 15 points higher (Holm p < 0.001).
+- **C vs B:** C is not significantly different on citation (Holm p = 0.19). Its SEO content score is 5 points higher (Holm p = 0.033).
+- **Likely cause:** the rewrites kept about a quarter to a third of the original text and lost detail that retrieval and answers depend on. This is a reading of the word counts, not a tested cause.
+- **Fact check:** both rewrites added claims the original did not support. The check flagged 15 possibly invented hard facts in B and 14 in C (hours, prices, years of experience), and 72 unsupported or disputed claims overall. C had slightly fewer rejected claims than B, which is not significant.
+- **Coverage:** 918 answers (459 Qwen, 459 Claude); 2 Qwen answers were truncated twice and excluded.
+- **Caveat:** the rankers match Google's real organic order poorly on these pools (mean Spearman −0.09 to 0.06), so rank differences are rough.
+
+The full tables are in `outputs/geo_experiment/report.md`. That folder is not committed.
+
+### Follow-up: content-preserving rewrites (run finished 2026-12-10)
+
+In the first run, both rewriters worked from a page excerpt: at most 30 paragraphs, 50 bullets and 3,000 characters of text. That cut 17 of the 30 pages. C's writer also rebuilt the page from extracted facts alone. The follow-up asks whether rewrites still lose visibility when they keep the whole page. It runs the same 30 pages, competitors and version A with `GEO_REWRITE_MODE=preserve`:
+
+- B and C receive the whole page.
+- The prompts require keeping every fact and at least the original word count, and they add a summary and an FAQ from page facts.
+- C's writer and reviser also see the original page text.
+- Gemma's context is 24,576 tokens (`GEO_REWRITE_NUM_CTX`).
+
+Results go to `outputs/geo_experiment_preserve/`. The default mode (`compact`) reproduces the first run.
+
+**Results.** Keeping the whole page removed most of the visibility loss, but neither rewrite beat the original, and both added more unsupported facts.
+
+| | A (original) | B (one prompt) | C (agent pipeline) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | **76%** | 70% | 67% |
+| Business mentioned in the answer | **50%** | 42% | 47% |
+| In the cross-encoder top 3 | **43%** | 34% | 29% |
+| SEO content score vs A | — | +6 | **+15** |
+| Length vs A (median visible words) | 1.0× | 0.9× | 1.2× |
+
+- **Visibility:** no citation, mention or rank difference is significant (all Holm p = 1.0). C vs A citation is 7 points lower (95% CI −19 to +4), against 29 points lower in the first run, where B and C kept about 0.3× and 0.2× of A's words.
+- **SEO:** C's content score is 15 points above A and 9 above B (both Holm p < 0.001). B vs A is +6 (Holm p = 0.12).
+- **Fact check:** possibly invented hard facts rose to 41 in B and 57 in C (15 and 14 in the first run). The judges rejected 26 claims in B and 58 in C. Longer rewrites gave the models more room to add details the page does not state.
+- **Coverage and caveat:** 918 answers (459 Qwen, 459 Claude). Ranker calibration against Google's organic order is still poor (mean Spearman −0.09 to 0.06).
+
+The full tables are in `outputs/geo_experiment_preserve/report.md`, which is committed; the rest of that folder is not.
+
+### Second follow-up: additive rewrites (run finished 2026-12-27)
+
+`GEO_REWRITE_MODE=additive` keeps page A verbatim and only adds a lead summary, up to 8 key facts, an FAQ and metadata, all from one prompt. B is written by Gemma 4 31B and C by Claude with the same prompt, so this variant compares models, not the agent pipeline. A fact gate drops any added sentence whose numbers (prices, phones, hours, years) do not appear on the original page, and JSON-LD keeps only values found on the page. Because Claude also answers and judges, read the per-model splits for self-preference.
+
+**Results.** Adding content around the untouched page is the first variant that did not lose visibility. Claude's additions (C) scored highest, but no difference is significant.
+
+| | A (original) | B (Gemma adds) | C (Claude adds) |
+|---|---:|---:|---:|
+| Cited in the simulated AI answer | 76% | 74% | **82%** |
+| Business mentioned in the answer | **50%** | 46% | 49% |
+| In the cross-encoder top 5 | 77% | 75% | **82%** |
+| SEO content score vs A | — | **+13** | +12 |
+| Length vs A (median visible words) | 1.0× | 1.3× | 1.5× |
+
+- **Visibility:** C vs A citation is 7.5 points higher (95% CI −3 to +19, Holm p = 1.0). B vs A is −1 point. Cross-encoder reciprocal rank does not differ significantly.
+- **SEO:** both additive versions gain 12–13 points over A (Holm p < 0.001), about as much as the full rewrites.
+- **Fact check:** the judges rejected 17 claims in B and 15 in C, against 26 and 58 in the preserve run. The report's "possibly invented hard facts" count (B 64, C 82) includes hard-fact claims the judges marked uncertain, not only rejected ones, so it is higher than the rejected count.
+- **Coverage:** 918 answer rows (459 Qwen, 459 Claude). 4 Qwen answers were excluded: 2 truncated twice, and 2 truncated once whose retry was skipped because the shared GPU was busy. The retry would have sent an identical request (temperature 0, fixed seed), so it would very likely have truncated again.
+- **Comparison across runs:** the three runs share pages, competitors, queries and version A, so A's numbers are identical. Only B and C changed.
+
+The full tables are in `outputs/geo_experiment_additive/report.md`, which is committed; the rest of that folder is not.
+
+Re-run or resume with:
+
+```bash
+GEO_EXPERIMENT_OUTPUT_DIR=outputs/geo_experiment_additive GEO_REWRITE_MODE=additive \
+    python -m geo_experiment run-all --yes --accept-fallback
+```
+
+```bash
+GEO_EXPERIMENT_OUTPUT_DIR=outputs/geo_experiment_preserve GEO_REWRITE_MODE=preserve \
+    python -m geo_experiment run-all --yes --accept-fallback
+```
+
+Copy the frozen inputs into the new folder first: `manifest.json`, `candidates.json`, `pools_all.json`, `queries_all.json`, `competitors.jsonl`, `snapshots/` and `versions/*/A.*`. Then only B and C are rewritten. Copying `llm_calls/qwen.jsonl` and `llm_calls/claude.jsonl` lets the version A answers come from the cache. In the copilot pipeline, the same behaviour is the `preserve_content` state flag for `local_business` pages. Product pages are unchanged.
+
+### Run notes
+
+- **BM25** uses a built-in Lucene-style formula (k1 = 1.5, b = 0.75, IDF `log(1 + ...)`). `rank_bm25`'s `BM25Okapi` gives zero or negative IDF to a term found in half or more of the documents. That is common in pools of about ten pages, so the package was removed.
+- **GPU cleanup:** after the rank stage, the cuBLAS workspace (about 8 MB) stays allocated after the encoders are deleted. `models.release_torch_cuda()` clears it so the residency check before Qwen passes in the same `run-all` process.
+- **Slow or shared GPUs:** `OLLAMA_READ_TIMEOUT_S` (default 900) sets the Ollama read timeout. `OLLAMA_NUM_BATCH` sends a smaller `num_batch` to lower peak GPU power. Neither changes request cache keys, in Part 2 or in the copilot's `llm_client`.
+- **Truncated answers:** an answer that hits its output limit is retried once. If it truncates again, it is marked `failed` and excluded instead of blocking the evaluate stage.
+
+**Runtime and resources:** a full 30-page run can take many hours because it involves hundreds of generated answers and two independent claim reviews. Plan for about 25 GB of free VRAM for each large Ollama model, one at a time, plus several GB for encoders, and tens of GB of disk for model pulls and HTML caches. A CPU run is possible but substantially slower. Run `--dry-run` and `--limit 2` first. Node 12 cannot run Lighthouse; the Python audit is always available. The optional Lighthouse CLI is not required.
+
+**Limits:** this is a controlled simulation, not real Google ranking or AI Overview placement. It has no backlink, review or authority signals. The sample is small, pages can share queries, some competitor pages may be represented only by snippets, and the judges and answer generators are LLMs. The conclusion should be treated as exploratory, especially when ranker calibration is poor.
 
 ---
 

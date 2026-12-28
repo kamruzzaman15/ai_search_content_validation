@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from src.llm_client import call_llm, parse_json_response
 from src.schemas import VisibilityGap, RevisionStrategy
+from src.agents.fallback_tracking import record_fallback
 
 
 SYSTEM_PROMPT = """\
@@ -95,12 +96,19 @@ def run(
     gaps: list[VisibilityGap],
     model: str | None = None,
     token: str | None = None,
+    page_type: str = "product",
 ) -> list[RevisionStrategy]:
     if not gaps:
         return []
 
     model = model or os.environ.get("GENERATOR_MODEL", "Qwen/Qwen3-8B")
     prompt = _build_prompt(gaps)
+    if page_type == "local_business":
+        prompt = ("Choose concrete, evidence-preserving edits for these local business page visibility gaps. "
+                  "Do not request new hours, prices, contact details or services without original evidence. "
+                  "Return a JSON array with exactly these fields and allowed values:\n"
+                  + SCHEMA_EXAMPLE + "\n"
+                  + "\n".join(g.model_dump_json() for g in gaps))
     raw = call_llm(prompt, model=model, token=token, max_new_tokens=1536, temperature=0.3)
 
     try:
@@ -108,7 +116,9 @@ def run(
         if isinstance(data, dict) and "strategies" in data:
             data = data["strategies"]
         return [RevisionStrategy.model_validate(item) for item in data]
-    except Exception:
+    except Exception as exc:
+        if page_type == "local_business":
+            record_fallback("revision_strategy", exc)
         # Fallback: one generic strategy per high-priority gap
         strategies: list[RevisionStrategy] = []
         for g in gaps:
