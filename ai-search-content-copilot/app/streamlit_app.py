@@ -25,6 +25,7 @@ from src.agents import (
     visibility_analyzer_agent,
     revision_strategy_agent,
     content_reviser_agent,
+    additive_enhancer_agent,
 )
 from src.schemas import InventoryRow, EvaluationQuestions, GEOFeedbackReport
 from src.pipeline_langgraph import geo_graph, NODE_LABELS
@@ -51,14 +52,18 @@ with st.sidebar:
 
     pipeline_mode = st.radio(
         "Pipeline Mode",
-        ["Sequential", "LangGraph"],
+        ["Add-only (recommended)", "Sequential", "LangGraph"],
         help=(
+            "**Add-only** — keeps the original page word for word and adds a summary, key facts and an FAQ "
+            "built only from page facts, then audits every added claim. In our 30-page experiment this was "
+            "the only variant that did not lower AI-search citation.\n\n"
             "**Sequential** — two separate buttons: run Layer 1, then optionally Layer 2.\n\n"
             "**LangGraph** — one button runs both layers end-to-end with an iterative "
             "refinement loop that automatically stops when coverage plateaus."
         ),
     )
     using_langgraph = pipeline_mode == "LangGraph"
+    using_additive = pipeline_mode.startswith("Add-only")
 
     if using_langgraph:
         st.caption("LangGraph settings")
@@ -166,10 +171,11 @@ with st.sidebar:
         height=100,
     )
 
-    run_label = "Run LangGraph Pipeline" if using_langgraph else "Run Agentic GEO Workflow"
+    run_label = ("Enhance Page" if using_additive else
+                 "Run LangGraph Pipeline" if using_langgraph else "Run Agentic GEO Workflow")
     run_button = st.button(run_label, type="primary", use_container_width=True)
 
-    if not using_langgraph:
+    if not using_langgraph and not using_additive:
         st.divider()
         st.header("GEO Feedback Loop")
         st.caption("Layer 2: simulate visibility, identify gaps, apply targeted revisions.")
@@ -180,24 +186,27 @@ with st.sidebar:
             help="Run after the agentic workflow completes.",
         )
     else:
-        geo_button = False  # integrated into LangGraph run
+        geo_button = False  # integrated into LangGraph run, not used in add-only mode
 
-    st.divider()
-    st.header("Baseline Comparison")
-    st.caption("Compare agentic pipeline vs simple one-shot LLM on the same URL.")
-    baseline_button = st.button(
-        "Run Baseline Comparison",
-        type="secondary",
-        use_container_width=True,
-        help="Run after the agentic workflow completes.",
-    )
+    if using_additive:
+        baseline_button = False
+    else:
+        st.divider()
+        st.header("Baseline Comparison")
+        st.caption("Compare agentic pipeline vs simple one-shot LLM on the same URL.")
+        baseline_button = st.button(
+            "Run Baseline Comparison",
+            type="secondary",
+            use_container_width=True,
+            help="Run after the agentic workflow completes.",
+        )
 
 # ---------------------------------------------------------------------------
 # Session state
 # ---------------------------------------------------------------------------
 
 for key in ("bundle", "facts", "markdown", "audit", "gaps", "inventory", "eval_questions", "error",
-            "geo_report", "geo_error", "baseline", "baseline_error"):
+            "geo_report", "geo_error", "baseline", "baseline_error", "additive"):
     if key not in st.session_state:
         st.session_state[key] = None
 
@@ -207,6 +216,69 @@ if "run_history" not in st.session_state:
 # ---------------------------------------------------------------------------
 # Pipeline execution
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Add-only pipeline execution (default)
+# ---------------------------------------------------------------------------
+
+def _additive_questions(name: str) -> list[str]:
+    name = name or "this business"
+    return [f"What is {name}?", f"Who is {name} for?", f"What does {name} offer?",
+            f"What makes {name} different from alternatives?",
+            f"Where is {name} available or located, and how do I get it?",
+            f"What should I know before choosing {name}?"]
+
+
+def _avg(results):
+    return sum(r.coverage_score for r in results) / len(results) if results else 0.0
+
+
+if run_button and using_additive:
+    if not product_url.strip():
+        st.error("Please enter a page URL.")
+    elif not using_ollama and not using_claude and not using_cli and not hf_token.strip():
+        st.error("Please enter your Hugging Face token in the sidebar.")
+    else:
+        if using_ollama:
+            os.environ["OLLAMA_BASE_URL"] = ollama_base_url
+        elif using_claude:
+            if anthropic_api_key.strip():
+                os.environ["ANTHROPIC_API_KEY"] = anthropic_api_key.strip()
+                llm_client._ANTHROPIC_CLIENT = None  # pick up a changed key
+        elif not using_cli:
+            os.environ["HF_TOKEN"] = hf_token
+        os.environ["GENERATOR_MODEL"] = generator_model
+        os.environ["REVIEWER_MODEL"] = reviewer_model
+        st.session_state.error = None
+        st.session_state.bundle = None  # hides the full 13-tab view, which belongs to the other modes
+        st.session_state.additive = None
+
+        with st.status("Enhancing page...", expanded=True) as status:
+            try:
+                st.write("Extracting the page...")
+                bundle = build_evidence_bundle(product_url.strip())
+                if internal_notes.strip():
+                    bundle["internal_notes"] = internal_notes.strip()
+                st.write("Writing additions from page facts (summary, key facts, FAQ)...")
+                result = additive_enhancer_agent.run(bundle, model=generator_model, token=hf_token)
+                st.write(f"Added {len(result.key_facts)} key facts and {len(result.faq)} FAQ answers; "
+                         f"the number check removed {len(result.dropped)} item(s).")
+                st.write("Auditing every added claim against the original page...")
+                audit = claim_verifier_agent.run(bundle, result.additions_markdown(), model=reviewer_model,
+                                                 token=hf_token)
+                questions = _additive_questions(result.name)
+                st.write("Simulating AI-search answers for the original page...")
+                before = geo_simulator_agent.run(result.original_markdown, None, questions,
+                                                 model=generator_model, token=hf_token)
+                st.write("Simulating AI-search answers for the enhanced page...")
+                after = geo_simulator_agent.run(result.enhanced_markdown(), None, questions,
+                                                model=generator_model, token=hf_token)
+                st.session_state.additive = {"url": product_url.strip(), "bundle": bundle, "result": result,
+                                             "audit": audit, "before": before, "after": after}
+                status.update(label="Page enhanced", state="complete")
+            except Exception as exc:
+                st.session_state.error = str(exc)
+                status.update(label=f"Error: {exc}", state="error")
 
 # ---------------------------------------------------------------------------
 # LangGraph pipeline execution
@@ -230,6 +302,7 @@ if run_button and using_langgraph:
         os.environ["REVIEWER_MODEL"]  = reviewer_model
 
         st.session_state.error = None
+        st.session_state.additive = None
         st.session_state.geo_error = None
 
         initial_state: dict = {
@@ -369,7 +442,7 @@ if run_button and using_langgraph:
 # Sequential pipeline execution (original path — unchanged)
 # ---------------------------------------------------------------------------
 
-if run_button and not using_langgraph:
+if run_button and not using_langgraph and not using_additive:
     if not product_url.strip():
         st.error("Please enter a product page URL.")
     elif not using_ollama and not using_claude and not using_cli and not hf_token.strip():
@@ -387,6 +460,7 @@ if run_button and not using_langgraph:
         os.environ["REVIEWER_MODEL"] = reviewer_model
 
         st.session_state.error = None
+        st.session_state.additive = None
 
         with st.status("Running agentic workflow...", expanded=True) as status:
             try:
@@ -682,7 +756,54 @@ if st.session_state.baseline_error:
 # Results tabs
 # ---------------------------------------------------------------------------
 
-if st.session_state.bundle:
+if st.session_state.additive:
+    add = st.session_state.additive
+    result, audit, before, after = add["result"], add["audit"], add["before"], add["after"]
+    s = audit.summary
+    st.subheader(result.name or add["bundle"].get("page_title") or add["url"])
+    st.caption(f"Source: {add['url']}")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Added claims supported", f"{s.supported_claims}/{s.total_claims}")
+    c2.metric("Unsupported added claims", s.unsupported_claims + s.needs_internal_confirmation,
+              help="Unsupported, plus claims the auditor says need internal confirmation.")
+    c3.metric("Removed by number check", len(result.dropped),
+              help="Added text with a number (price, dose, hour, phone, year) not found on the page.")
+    c4.metric("Simulated AI-answer coverage", f"{_avg(after):.1f}/10", f"{_avg(after) - _avg(before):+.1f} vs original")
+    st.caption("Coverage is scored by the same model that writes the simulated answer, so treat it as a rough "
+               "internal signal. The original page text is kept word for word below the additions.")
+
+    t1, t2, t3, t4, t5 = st.tabs(["Enhanced page", "What was added", "Claim audit", "AI-search simulation",
+                                  "Original page"])
+    with t1:
+        st.download_button("Download enhanced page (Markdown)", result.enhanced_markdown(),
+                           file_name="enhanced_page.md", mime="text/markdown")
+        st.markdown(result.enhanced_markdown())
+    with t2:
+        st.markdown(f"**Title tag:** {result.title or '—'}  \n**Meta description:** {result.meta_description or '—'}")
+        st.markdown(result.additions_markdown() or "_Nothing could be added from the page's facts._")
+        if result.dropped:
+            with st.expander(f"Removed by the number check ({len(result.dropped)})"):
+                for x in result.dropped:
+                    st.markdown(f"- {x}")
+    with t3:
+        if audit.claims:
+            st.dataframe(pd.DataFrame([c.model_dump() for c in audit.claims]), use_container_width=True,
+                         hide_index=True)
+        else:
+            st.info("The auditor returned no claims.")
+    with t4:
+        rows = [{"Question": b.question, "Original": b.coverage_score, "Enhanced": a.coverage_score,
+                 "Change": a.coverage_score - b.coverage_score} for b, a in zip(before, after)]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        for b, a in zip(before, after):
+            with st.expander(b.question):
+                col_b, col_a = st.columns(2)
+                col_b.markdown("**Original page**\n\n" + b.simulated_answer)
+                col_a.markdown("**Enhanced page**\n\n" + a.simulated_answer)
+    with t5:
+        st.markdown(result.original_markdown)
+
+elif st.session_state.bundle:
     bundle = st.session_state.bundle
     facts = st.session_state.facts
     markdown = st.session_state.markdown

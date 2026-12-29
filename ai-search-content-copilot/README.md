@@ -8,7 +8,7 @@
 
 **AI Search Content Copilot** is a human-in-the-loop agentic system for product content teams. Give it any public product page URL — it extracts and structures the product knowledge, drafts a reviewable markdown content file, audits every claim for factual support, and then runs a second optimization layer that simulates how generative AI search systems would represent the content and applies targeted revisions to improve coverage.
 
-The system runs in two modes — a **Sequential** pipeline (two separate stages you control) or a **LangGraph** pipeline (one end-to-end run with an automatic iterative refinement loop).
+The app opens in **Add-only** mode (the default): it keeps the original page word for word and adds a summary, key facts and an FAQ built only from page facts, then audits every added claim. Two rewrite modes remain for comparison: a **Sequential** pipeline (two separate stages you control) and a **LangGraph** pipeline (one end-to-end run with an automatic iterative refinement loop).
 
 The core principle: **the goal is not to game AI search rankings. The goal is to build content that is more explicit, structured, grounded, and measurable** — so that when AI systems encounter it, they can represent the product accurately.
 
@@ -17,11 +17,28 @@ The core principle: **the goal is not to game AI search rankings. The goal is to
 ## Demo
 
 ```
-Input:  Any public product page URL
-Output: 13-tab Streamlit UI with structured facts, markdown draft,
-        claim audit, content gaps, GEO coverage scores, revised content,
-        baseline comparison, and multi-product history
+Input:  Any public product or business page URL
+Output (Add-only, default): the original page plus fact-checked additions,
+        a claim audit of the additions, and simulated AI-search coverage
+        before vs after, in 5 tabs
+Output (Sequential / LangGraph): 13-tab Streamlit UI with structured facts,
+        markdown draft, claim audit, content gaps, GEO coverage scores,
+        revised content, baseline comparison, and multi-product history
 ```
+
+---
+
+## Add-only Mode (default)
+
+Our own experiments decided the default. In the 30-page GEO experiment (Part 2, below), rewriting pages raised SEO audit scores but **lowered** how often simulated AI answers cited them (A 76% → C 45%), and the rewrites invented facts. Keeping the original page and only adding to it was the one variant with no visibility loss (A 76%, Claude additions 82%; not significant). So the app now does that by default:
+
+1. **Extract** the page (`src/webpage_extractor.py`).
+2. **Add** (`src/agents/additive_enhancer_agent.py`): one call writes a name, title tag, meta description, a 2–4 sentence summary, up to 8 key facts and a 3–6 question FAQ, using only facts on the page (and any internal notes you paste).
+3. **Number check**: a deterministic gate (the same one as the Part 2 additive run) drops any added sentence whose numbers — prices, doses, hours, phone numbers, years — do not appear on the page.
+4. **Audit**: the claim verifier checks every added claim against the original page.
+5. **Simulate**: six customer questions are answered from the original page and from the enhanced page, with a 0–10 coverage score each. The score is self-assessed by the answering model, so it is a rough internal signal.
+
+The result is the untouched original page with the additions on top, downloadable as Markdown. A live run with the Claude CLI backend on a saved coffee-shop page (549 words): 8 key facts and 6 FAQ answers were added; the number check removed nothing; the audit found 22 of 23 added claims supported and 0 unsupported; simulated coverage went from 7.3 to 7.5. That is one page, not an evaluation.
 
 ---
 
@@ -274,7 +291,8 @@ ai-search-content-copilot/
 │       ├── geo_simulator_agent.py        — Layer 2: RAG simulation per eval question
 │       ├── visibility_analyzer_agent.py  — Layer 2: identifies typed, prioritized gaps
 │       ├── revision_strategy_agent.py    — Layer 2: selects content-specific strategies
-│       └── content_reviser_agent.py      — Layer 2: applies strategies, evidence-grounded
+│       ├── content_reviser_agent.py      — Layer 2: applies strategies, evidence-grounded
+│       └── additive_enhancer_agent.py    — Add-only mode: summary, key facts, FAQ from page facts + number check
 │
 ├── brand_study/                      — Part 1: brand visibility study (Google organic vs AI Overviews)
 │   ├── collect.py / serpapi_client.py    — SerpApi collection with cache and budget guard

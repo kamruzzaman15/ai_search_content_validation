@@ -7,4 +7,5 @@ from src.agents import (  # noqa: F401
     visibility_analyzer_agent,
     revision_strategy_agent,
     content_reviser_agent,
+    additive_enhancer_agent,
 )
